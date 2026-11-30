@@ -1241,9 +1241,6 @@ html.owner-only #owner { display: block !important; }
 .ingest-block-spin { width: 20px; height: 20px; border-radius: 50%; border: 2.5px solid var(--border); border-top-color: var(--accent); animation: cp-spin .7s linear infinite; flex: none; }
 
 /* AI extraction toggle in the Contracts header */
-.ai-extract-toggle { display:inline-flex; align-items:center; gap:5px; font-size:12px; color: var(--text-dim); cursor:pointer; padding:0 6px; border:1px solid var(--border); border-radius:8px; height:30px; }
-.ai-extract-toggle input { margin:0; }
-.ai-extract-toggle:hover { border-color: var(--accent); color: var(--accent); }
 
 /* Ask Track AI ("Ask AI" button inside an answer) */
 .ask-ai-row { display:flex; align-items:center; gap:8px; margin-top:12px; }
@@ -3213,9 +3210,6 @@ body:has(.ob-checklist) .ob-help { bottom: calc(20px + 68px); }
     <div class="section-head">
       <div><h2>Contract terms</h2><p class="page-sub">Paste contract text or upload PDFs, scans, and text files. Scanned pages use text recognition.</p></div>
       <div class="controls">
-        <label class="ai-extract-toggle" title="When on, contract text is sent to your /api/extract backend for AI extraction. When off, the built-in reader runs entirely in your browser.">
-          <input type="checkbox" id="ai-extract-toggle"/> <span>AI extraction</span>
-        </label>
         <button id="sample-contract" class="icon-btn">Load sample</button>
         <label class="icon-btn" for="contract-file" style="cursor:pointer">Upload contract</label>
         <input type="file" id="contract-file" accept=".txt,.md,.pdf,.png,.jpg,.jpeg,text/plain,application/pdf,image/png,image/jpeg" hidden />
@@ -7369,7 +7363,7 @@ document.addEventListener('DOMContentLoaded', () => {
         toast('Recovered text from an encoded PDF font layer.', 'ok');
       } else {
         const er = document.getElementById('extract-results');
-        if (er) er.innerHTML = `<p class="empty" style="padding:20px 0;font-size:13px">This text looks like a broken PDF text layer (custom-encoded or scanned font), not readable contract text, so clause extraction was skipped. Turn on <b>AI extraction</b> (top right) to read the original PDF natively, or paste clean text.</p>`;
+        if (er) er.innerHTML = `<p class="empty" style="padding:20px 0;font-size:13px">This text looks like a broken PDF text layer (custom-encoded or scanned font), not readable contract text, so clause extraction was skipped. Upload the original PDF or paste clean text.</p>`;
         return;
       }
     }
@@ -7384,20 +7378,6 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('contract-text').value = SAMPLE_CONTRACT;
     renderExtract(extractContract(SAMPLE_CONTRACT));
   });
-  // AI extraction toggle (off by default; sends contract text to /api/extract)
-  const aiTog = document.getElementById('ai-extract-toggle');
-  if (aiTog) {
-    aiTog.checked = aiExtractEnabled();
-    aiTog.addEventListener('change', () => {
-      if (aiTog.checked) {
-        const ok = confirm('Turn on AI contract extraction?\n\nWhen on, the text of contracts you upload is sent to your own /api/extract backend (your Cloudflare project → the Anthropic API) for far more accurate extraction. It requires ANTHROPIC_API_KEY to be set on your Cloudflare project. With it off, extraction runs entirely in your browser.');
-        if (!ok) { aiTog.checked = false; return; }
-      }
-      state.settings.aiExtract = aiTog.checked;
-      save();
-      toast(aiTog.checked ? 'AI extraction on.' : 'AI extraction off - using the built-in reader.', 'info');
-    });
-  }
   document.getElementById('contract-file').addEventListener('change', event => {
     const file = event.target.files[0];
     event.target.value = '';
@@ -7498,7 +7478,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   integrations.prepend(section);
   const status = section.querySelector('#workspace-ai-state');
   const checkbox = section.querySelector('#workspace-ai-optin');
-  const save = section.querySelector('#workspace-ai-save');
+  const consentSave = section.querySelector('#workspace-ai-save');
   const lock = document.createElement('button');
   lock.type='button'; lock.disabled=true; lock.textContent='Lock AI processing';
   const evidence=document.createElement('a');
@@ -7506,31 +7486,37 @@ document.addEventListener('DOMContentLoaded', async () => {
   evidence.textContent='Download AI privacy evidence'; evidence.hidden=true;
   const history=document.createElement('button'); history.type='button'; history.textContent='View AI audit history'; history.hidden=true;
   const output=document.createElement('pre'); output.style.whiteSpace='pre-wrap'; output.setAttribute('aria-live','polite');
-  section.append(lock,document.createTextNode(' '),evidence,document.createTextNode(' '),history,output);
+  const askLabel = document.createElement('label');
+  const ask = document.createElement('input');
+  ask.type = 'checkbox';
+  ask.checked = !!state.settings?.aiExtract;
+  ask.addEventListener('change', () => { state.settings.aiExtract = ask.checked; save(); });
+  askLabel.append(ask, document.createTextNode(' Offer Ask AI in Ask Track'));
+  section.append(lock,document.createTextNode(' '),evidence,document.createTextNode(' '),history,output,askLabel);
   status.setAttribute('aria-live','polite');
   let current=null;
   async function refresh(){
-    checkbox.disabled=save.disabled=lock.disabled=true;
+    checkbox.disabled=consentSave.disabled=lock.disabled=true;
     const r=await fetch('/api/ai/consent',{cache:'no-store',credentials:'same-origin'});
     if(!r.ok)throw Error('Privacy policy unavailable. AI authorization cannot be verified.');
     current=await r.json();
     checkbox.checked=!!current.enabled;
     checkbox.disabled=!(current.canEnable || (current.canManage && current.enabled));
-    save.disabled=checkbox.disabled;
+    consentSave.disabled=checkbox.disabled;
     lock.disabled=!current.canLock;
     lock.textContent=current.locked?'Unlock AI (remains disabled)':'Lock AI processing';
     evidence.hidden=history.hidden=!current.canManage;
     status.textContent=current.locked?'AI locked by workspace owner.':current.enabled?'AI enabled by workspace owner.':'AI disabled.';
   }
   async function change(path,body){
-    checkbox.disabled=save.disabled=lock.disabled=true;
+    checkbox.disabled=consentSave.disabled=lock.disabled=true;
     try{
       const r=await fetch(path,{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
       if(!r.ok)throw Error('Privacy policy update rejected.');
       await refresh();
     }catch(e){try{await refresh();}catch(_){} status.textContent=e.message+' Verify current policy before using AI.';}
   }
-  save.addEventListener('click',()=>change('/api/ai/consent',{enabled:checkbox.checked,consentVersion:'workspace-ai-v2'}));
+  consentSave.addEventListener('click',()=>change('/api/ai/consent',{enabled:checkbox.checked,consentVersion:'workspace-ai-v2'}));
   lock.addEventListener('click',()=>{if(current && confirm(current.locked?'Unlock policy? AI remains disabled.':'Lock AI and revoke existing consent?'))change('/api/ai/lock',{locked:!current.locked});});
   history.addEventListener('click',async()=>{
     try{
@@ -8779,9 +8765,7 @@ async function uploadSignedMsa(subId) {
     setContractProcessing(`Reading signed MSA "${f.name}"…`);
     try {
       const { text, pdfOpts } = await readAdmittedContractUpload(f, stage => setContractProcessing(stage), true);
-      let clauses = null;
-      if (aiExtractEnabled()) { const res = await aiExtractContract(text, pdfOpts || {}); if (res && res.data) clauses = aiDataToClauses(res.data); }
-      if (!clauses) clauses = deepExtractToClauses(text);
+      const clauses = deepExtractToClauses(text);
       const renewal = extractRenewalType(text);
       if (renewal) {
         clauses.renewalType = renewal.value;
@@ -9622,16 +9606,6 @@ function ingestContractAsDraft(text, fileName, ocrUsed, opts) {
   return { sub, ex, isNew: !existing, duplicate: dup?.kind === 'target' ? 'target' : existing ? 'name' : null };
 }
 
-/* ================= AI contract extraction (optional backend) =================
-   When enabled (toggle in Contract terms) the contract text is POSTed to the
-   same-origin /api/extract Cloudflare Function, which calls the Anthropic API
-   with a strict schema and returns structured facts. Falls back silently to
-   the local rules-based extractor when disabled, not configured, or on error.
-   Privacy: with this ON, contract text leaves the browser for your own
-   backend (your Cloudflare project → the Anthropic API). */
-function aiExtractEnabled() { return !!(state.settings && state.settings.aiExtract); }
-function extractEndpoint() { return (state.settings && state.settings.extractEndpoint) || '/api/extract'; }
-
 /* Base64-encode an ArrayBuffer in chunks (spread/apply overflows on big ones). */
 function arrayBufferToBase64(buf) {
   const bytes = new Uint8Array(buf);
@@ -9643,126 +9617,94 @@ function arrayBufferToBase64(buf) {
   return btoa(binary);
 }
 
-async function aiExtractContract(text, opts) {
-  opts = opts || {};
-  if (!aiExtractEnabled()) return null;
-  const hasPdf = !!opts.pdfBase64;
-  if (!hasPdf && (!text || text.trim().length < 40)) return null;
-  try {
-    const ctrl = new AbortController();
-    const to = setTimeout(() => ctrl.abort(), 60000);
-    const payload = hasPdf
-      ? { pdf_base64: opts.pdfBase64, media_type: opts.mediaType || 'application/pdf' }
-      : { text: text.slice(0, 120000) };
-    const r = await fetch(extractEndpoint(), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-      signal: ctrl.signal,
-    });
-    clearTimeout(to);
-    if (!r.ok) {
-      let msg = ''; try { msg = (await r.json()).error || ''; } catch (_) {}
-      return { _error: msg || ('http_' + r.status) };
-    }
-    const j = await r.json();
-    if (!j || !j.ok || !j.data) return { _error: (j && j.error) || 'bad_response', _message: (j && j.message) || '' };
-    return { data: j.data, model: j.model };
-  } catch (e) {
-    return { _error: (e && e.name === 'AbortError') ? 'timeout' : 'network' };
-  }
+function renderAiContractReview(data, browserText) {
+  const clauses = aiDataToClauses(data);
+  const rows = CLAUSE_LIBRARY.map(clause => [clause.label, clauses[contractClauseKey(clause.id)]]);
+  rows.unshift(
+    ['Vendor', data.vendor_name], ['Currency', data.currency], ['Order total', data.total_contract_value],
+    ['Average annual cost', data.annual_value], ['Billing frequency', data.billing_frequency],
+    ['Term start', data.term_start_date], ['Term end', data.term_end_date],
+    ['Renewal terms', data.renewal_terms]);
+  const candidates = extractNoticeCandidates(browserText);
+  const noticeConflict = candidates.length > 1;
+  const evidence = assessContractIngestion(browserText)?.pricing;
+  const items = Array.isArray(data.line_items) ? data.line_items : [];
+  const summary = rows.filter(([, value]) => value != null && value !== '')
+    .map(([label, value]) => `<li><strong>${escapeHtml(label)}</strong> ${escapeHtml(String(value))}</li>`).join('');
+  return `<h4>AI suggestions</h4><p class="page-sub">Check these suggestions against the signed document before entering any values. Suggestions are not saved to your contract.</p>
+    ${noticeConflict ? '<p>Conflicting notice periods were detected. Confirm the applicable clause in Contract review.</p>' : ''}
+    ${evidence ? '<p>Compare AI pricing with the source pricing evidence before recording spend.</p>' : ''}
+    <ul>${summary}</ul>
+    ${items.length ? `<div class="table-wrap"><table class="sub-table">
+      <thead><tr><th>Service</th><th>Quantity</th><th>Unit price</th><th>Line total</th></tr></thead>
+      <tbody>${items.map(item => `<tr>${[item.service, item.quantity, item.unit_price, item.total]
+        .map(value => `<td>${escapeHtml(String(value ?? ''))}</td>`).join('')}</tr>`).join('')}</tbody>
+    </table></div>` : ''}`;
 }
 
-/* Map the AI's structured result onto a subscription's contract block and
-   practical fields. Never overwrites real data the user already entered. */
-function applyAiFacts(sub, d, existing, ingestionReview, ocrUsed, renewal, preserveSavedValues) {
-  const months = d.term_months || null;
-  let cost = null, cycle = null;
-  if (d.annual_value != null) { cost = d.annual_value; cycle = 'yearly'; }
-  else if (d.total_contract_value != null) {
-    if (months && months >= 11) { cost = Math.round(d.total_contract_value * 12 / months); cycle = 'yearly'; }
-    else if (months && months <= 2) { cost = d.total_contract_value; cycle = 'monthly'; }
-    else { cost = d.total_contract_value; cycle = (d.billing_frequency === 'monthly') ? 'monthly' : 'yearly'; }
-  }
-  if (!cycle) cycle = (d.billing_frequency === 'monthly') ? 'monthly' : 'yearly';
-  if (preserveSavedValues) sub.manualTermsRetained = true;
-  else {
-    if (!ingestionReview?.pricing && cost != null && !sub.cost) sub.cost = cost;
-    if (cycle && !existing) sub.cycle = cycle;
-    if (d.term_end_date && !sub.renewal) sub.renewal = d.term_end_date;
-    if (d.seats != null && sub.seats == null) sub.seats = d.seats;
-    if (d.category && !sub.category) sub.category = d.category;
-  }
-  sub.contract = {
-    renewalType: renewal?.value || (d.auto_renews === true ? 'Auto-renew' : (d.auto_renews === false ? 'Manual renewal' : null)),
-    autoRenew: renewal ? renewal.value === 'Auto-renew' : d.auto_renews === true,
-    renewalEvidence: renewal?.snippet || null,
-    noticeDays: ingestionReview?.notice ? null : (d.renewal_notice_days ?? null),
-    termLength: months ? `${months} months` : null,
-    priceCapPct: (d.price_increase_cap_pct != null) ? d.price_increase_cap_pct : null,
-    paymentDays: (d.payment_terms_days != null) ? d.payment_terms_days : null,
-    governingLaw: d.governing_law || null,
-    liabilityCap: d.liability_cap || null,
-    indemnity: d.indemnity || null,
-    sla: (d.sla_uptime_pct != null) ? `${d.sla_uptime_pct}% uptime` : null,
-    support: d.support_tier || null,
-    termination: d.termination_rights || null,
-    dpa: d.dpa || null,
-    security: d.security_certifications || null,
-    audit: d.audit_rights || null,
-    warranty: d.warranty || null,
-    assignment: d.assignment || null,
-    lateFee: d.late_fee || null,
-    confidence: (d.confidence != null) ? d.confidence : null,
-    extractionExplanation: 'This is the AI model’s self-reported extraction confidence. The provider does not return a calculation or per-field evidence for this number.',
-    aiExtracted: true,
-    ocrUsed: !!ocrUsed,
-    ...(ingestionReview ? { ingestionReview } : {}),
-    summary: d.summary || null,
-  };
-  return sub;
-}
-
-/* Try AI extraction first (when enabled), else the local extractor.
-   Always resolves to { sub, isNew, source }. */
-async function ingestContractSmart(text, fileName, ocrUsed, opts) {
-  opts = opts || {};
-  // Repair constant-offset PDF font garble so both the AI text path and the
-  // regex fallback get readable text. When a native PDF is attached the AI reads
-  // that directly; the repaired text still helps the regex fallback.
-  if (isGarbledText(text) && !assessContractIngestion(text)?.pricing) { const fixed = degarbleText(text); if (fixed && !isGarbledText(fixed)) text = fixed; }
-  if (aiExtractEnabled()) {
-    const res = await aiExtractContract(text, opts);
-    if (res && res.data) {
-      const d = res.data;
-      const workspaceCurrency = state.settings?.currency || 'USD';
-      let ingestionReview = assessContractIngestion(text, workspaceCurrency);
-      const aiCurrency = contractCurrency(d.currency);
-      if (aiCurrency && aiCurrency !== workspaceCurrency) {
-        ingestionReview ||= { pricing: null, notice: null };
-        ingestionReview.pricing ||= { rows: [], currencies: [], additionalRows: 0 };
-        const currencies = ingestionReview.pricing.currencies;
-        if (!currencies.includes(aiCurrency)) currencies.push(aiCurrency);
+function offerContractAiReview(host, file, browserText) {
+  if (!host) return;
+  const workspace = state;
+  const review = document.createElement('details');
+  review.className = 'panel';
+  const isPdf = file.size <= 12 * 1024 * 1024 && (file.type === 'application/pdf' || /\.pdf$/i.test(file.name));
+  review.innerHTML = `<summary>Retry with AI</summary>
+    <p class="page-sub">${escapeHtml(file.name)} · ${isPdf ? 'The original PDF' : 'Up to the first 120,000 characters of extracted text'} will be sent to Anthropic through SaaS Spend Track for this review. Workspace AI permission is required.</p>
+    <button type="button">Send for AI review</button>
+    <p role="status" aria-live="polite"></p><div data-ai-suggestions></div>`;
+  const button = review.querySelector('button');
+  const status = review.querySelector('[role="status"]');
+  const output = review.querySelector('[data-ai-suggestions]');
+  button.addEventListener('click', async () => {
+    button.disabled = true;
+    output.replaceChildren();
+    status.textContent = 'Checking workspace AI permission…';
+    let timer;
+    try {
+      const policy = await fetch('/api/ai/consent', { cache: 'no-store', credentials: 'same-origin' });
+      if (!policy.ok) throw new Error('Could not verify workspace AI permission. Sign in and try again.');
+      const consent = await policy.json();
+      if (!consent.enabled || consent.locked) {
+        throw new Error('Workspace AI processing is unavailable. Check Workspace AI privacy in Integrations.');
       }
-      const name = d.vendor_name
-        || (fileName || '').replace(/\.(pdf|txt|md|png|jpe?g)$/i, '').replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim()
-        || 'Untitled contract';
-      const dup = resolveContractImport(name, opts, ingestionReview);
-      if (dup && dup.kind === 'exact') return { sub: dup.sub, isNew: false, source: 'ai', model: res.model, duplicate: 'exact' };
-      const existing = dup?.sub || (!ingestionReview && state.subscriptions.find(s => !s.contract?.ingestionReview && s.name.toLowerCase() === name.toLowerCase()));
-      const subId = existing ? existing.id : (() => {
-        const s = { id: crypto.randomUUID(), name, cost: 0, cycle: 'yearly', category: '', team: '', renewal: null, notes: 'Draft from AI contract extraction', url: '', active: true };
-        state.subscriptions.push(s); return s.id;
-      })();
-      const sub = state.subscriptions.find(s => s.id === subId);
-      applyAiFacts(sub, d, existing, ingestionReview, ocrUsed, extractRenewalType(text), Boolean(opts.targetSubId));
-      if (sub.contract) sub.contract.sourceHash = opts.sourceHash || (sub.contract.sourceHash || null);
-      return { sub, isNew: !existing, source: 'ai', model: res.model, duplicate: dup?.kind === 'target' ? 'target' : existing ? 'name' : null };
+      const payload = isPdf
+        ? { pdf_base64: arrayBufferToBase64(await file.arrayBuffer()), media_type: 'application/pdf' }
+        : { text: browserText.slice(0, 120000) };
+      if (state !== workspace || !review.isConnected || !review.open) return;
+      status.textContent = 'Reviewing this document with AI…';
+      const controller = new AbortController();
+      timer = setTimeout(() => controller.abort(), 60000);
+      const response = await fetch('/api/extract', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload), signal: controller.signal,
+      });
+      const result = await response.json();
+      if (result.error === 'ai_consent_required') {
+        throw new Error('Workspace AI permission changed. Check Workspace AI privacy in Integrations.');
+      }
+      if (!response.ok || !result.ok || !result.data) {
+        throw new Error('AI review is unavailable. You can retry or continue with the browser extraction.');
+      }
+      if (state !== workspace || !review.isConnected) return;
+      output.innerHTML = renderAiContractReview(result.data, browserText);
+      status.textContent = 'AI review ready.';
+    } catch (error) {
+      status.textContent = error.name === 'AbortError' ? 'AI review timed out. Try again.' : error.message;
+    } finally {
+      clearTimeout(timer);
+      button.disabled = false;
     }
-    if (res && res._error) { try { toast(res._message ? `AI extraction: ${res._message.slice(0,140)} - used the built-in reader.` : `AI extraction unavailable (${res._error}) - used the built-in reader.`, 'info'); } catch (_) {} }
+  });
+  host.append(review);
+}
+
+function ingestContractFromBrowser(text, fileName, ocrUsed, options) {
+  if (isGarbledText(text) && !assessContractIngestion(text)?.pricing) {
+    const fixed = degarbleText(text);
+    if (fixed && !isGarbledText(fixed)) text = fixed;
   }
-  const r = ingestContractAsDraft(text, fileName, ocrUsed, opts);
-  return { sub: r.sub, isNew: r.isNew, source: 'local', duplicate: r.duplicate };
+  return ingestContractAsDraft(text, fileName, ocrUsed, options);
 }
 
 async function processSubscriptionContractUpload(f, targetSubId) {
@@ -9778,10 +9720,10 @@ async function processSubscriptionContractUpload(f, targetSubId) {
     const { text, ocrUsed, pdfOpts } = await readAdmittedContractUpload(f, stage => setContractProcessing(stage), true);
     textarea.value = text;
     renderExtract(extractContract(text));
-    setContractProcessing(pdfOpts ? (aiExtractEnabled() ? `Reading "${f.name}" with AI…` : `Reading "${f.name}"…`) : (aiExtractEnabled() ? 'Extracting with AI…' : 'Extracting contract terms…'));
+    setContractProcessing('Extracting contract terms…');
     const sourceHash = await contractSourceHash(f);
     const opts = Object.assign({ sourceHash, targetSubId }, pdfOpts || {});
-    const { sub, source, duplicate } = await ingestContractSmart(text, f.name, ocrUsed, opts);
+    const { sub, duplicate } = ingestContractFromBrowser(text, f.name, ocrUsed, opts);
     // Store the original PDF so it can be downloaded from the contract later.
     if (pdfOpts && sub && duplicate !== 'exact') {
       sub.hasPdf = true; sub.pdfName = f.name;
@@ -9789,7 +9731,7 @@ async function processSubscriptionContractUpload(f, targetSubId) {
     }
     save(); renderAll();
     if (targetSubId) openVendorNav(sub.id);
-    const tag = [source === 'ai' && 'AI', ocrUsed && 'OCR'].filter(Boolean).join(', ');
+    const tag = ocrUsed ? 'OCR' : '';
     let msg;
     if (duplicate === 'exact') msg = `That's an exact duplicate of "${sub.name}" - already on file, nothing changed.`;
     else if (targetSubId) msg = `Contract uploaded for ${sub.name}. Review the extracted terms against the signed document.`;
@@ -9800,6 +9742,7 @@ async function processSubscriptionContractUpload(f, targetSubId) {
       const er = document.getElementById('extract-results');
       if (er) er.innerHTML = `<p class="empty" style="padding:20px 0;font-size:13px">${escapeHtml(msg)}</p>`;
     }
+    offerContractAiReview(document.getElementById('extract-results'), f, text);
   } catch (err) {
     const er = document.getElementById('extract-results');
     if (err.code === 'contract_admission') toast(err.message, 'error');
@@ -9826,10 +9769,9 @@ async function bulkContractUpload(files) {
     const bar = document.createElement('div'); bar.textContent = '• ' + file.name + ' - reading…'; status.appendChild(bar);
     try {
       const { text, ocrUsed, pdfOpts, pageCount } = await readAdmittedContractUpload(file, (stage, pct) => { bar.textContent = `• ${file.name} - ${stage} (${pct}%)`; }, true);
-      if (aiExtractEnabled()) bar.textContent = `• ${file.name} - reading with AI…`;
       const sourceHash = await contractSourceHash(file);
       const opts = Object.assign({ sourceHash }, pdfOpts || {});
-      const { sub, source, duplicate } = await ingestContractSmart(text, file.name, ocrUsed, opts);
+      const { sub, duplicate } = ingestContractFromBrowser(text, file.name, ocrUsed, opts);
       if (duplicate !== 'exact') changed = true;
       if (pdfOpts && sub && duplicate !== 'exact') { sub.hasPdf = true; sub.pdfName = file.name; try { await savePdfForSub(sub.id, pdfOpts.pdfBase64, file.name); } catch (_) {} }
       if (duplicate === 'exact') { bar.textContent = `⊘ ${file.name} → duplicate of ${sub.name} · skipped`; bar.style.color = 'var(--text-dim)'; }
@@ -9843,8 +9785,9 @@ async function bulkContractUpload(files) {
         } else {
           bar.append(needsReview ? 'Needs review' : conf);
         }
-        bar.append(`${pageCount ? ` · ${pageCount} pages read` : ''}${source === 'ai' ? ' · AI' : ''}${ocrUsed ? ' · OCR' : ''}${duplicate === 'name' ? ' · updated existing' : ''}`);
+        bar.append(`${pageCount ? ` · ${pageCount} pages read` : ''}${ocrUsed ? ' · OCR' : ''}${duplicate === 'name' ? ' · updated existing' : ''}`);
       }
+      offerContractAiReview(bar, file, text);
     } catch (e) {
       if (e.code === 'contract_admission') skipped++;
       bar.textContent = `✗ ${file.name} - ${e.message || e}`;
@@ -14580,7 +14523,7 @@ function closeChatModal() {
    app-computed snapshot (all figures pre-calculated) to /api/ask so Claude can
    answer broader questions accurately without re-deriving numbers. */
 function askEndpoint() { return (state.settings && state.settings.askEndpoint) || '/api/ask'; }
-function askAiAvailable() { return aiExtractEnabled(); }
+function askAiAvailable() { return !!state.settings?.aiExtract; }
 
 function buildWorkspaceSnapshot() {
   const subs = state.subscriptions || [];

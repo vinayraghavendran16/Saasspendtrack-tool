@@ -2729,7 +2729,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   integrations.prepend(section);
   const status = section.querySelector('#workspace-ai-state');
   const checkbox = section.querySelector('#workspace-ai-optin');
-  const save = section.querySelector('#workspace-ai-save');
+  const consentSave = section.querySelector('#workspace-ai-save');
   const lock = document.createElement('button');
   lock.type='button'; lock.disabled=true; lock.textContent='Lock AI processing';
   const evidence=document.createElement('a');
@@ -2737,31 +2737,37 @@ document.addEventListener('DOMContentLoaded', async () => {
   evidence.textContent='Download AI privacy evidence'; evidence.hidden=true;
   const history=document.createElement('button'); history.type='button'; history.textContent='View AI audit history'; history.hidden=true;
   const output=document.createElement('pre'); output.style.whiteSpace='pre-wrap'; output.setAttribute('aria-live','polite');
-  section.append(lock,document.createTextNode(' '),evidence,document.createTextNode(' '),history,output);
+  const askLabel = document.createElement('label');
+  const ask = document.createElement('input');
+  ask.type = 'checkbox';
+  ask.checked = !!state.settings?.aiExtract;
+  ask.addEventListener('change', () => { state.settings.aiExtract = ask.checked; save(); });
+  askLabel.append(ask, document.createTextNode(' Offer Ask AI in Ask Track'));
+  section.append(lock,document.createTextNode(' '),evidence,document.createTextNode(' '),history,output,askLabel);
   status.setAttribute('aria-live','polite');
   let current=null;
   async function refresh(){
-    checkbox.disabled=save.disabled=lock.disabled=true;
+    checkbox.disabled=consentSave.disabled=lock.disabled=true;
     const r=await fetch('/api/ai/consent',{cache:'no-store',credentials:'same-origin'});
     if(!r.ok)throw Error('Privacy policy unavailable. AI authorization cannot be verified.');
     current=await r.json();
     checkbox.checked=!!current.enabled;
     checkbox.disabled=!(current.canEnable || (current.canManage && current.enabled));
-    save.disabled=checkbox.disabled;
+    consentSave.disabled=checkbox.disabled;
     lock.disabled=!current.canLock;
     lock.textContent=current.locked?'Unlock AI (remains disabled)':'Lock AI processing';
     evidence.hidden=history.hidden=!current.canManage;
     status.textContent=current.locked?'AI locked by workspace owner.':current.enabled?'AI enabled by workspace owner.':'AI disabled.';
   }
   async function change(path,body){
-    checkbox.disabled=save.disabled=lock.disabled=true;
+    checkbox.disabled=consentSave.disabled=lock.disabled=true;
     try{
       const r=await fetch(path,{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
       if(!r.ok)throw Error('Privacy policy update rejected.');
       await refresh();
     }catch(e){try{await refresh();}catch(_){} status.textContent=e.message+' Verify current policy before using AI.';}
   }
-  save.addEventListener('click',()=>change('/api/ai/consent',{enabled:checkbox.checked,consentVersion:'workspace-ai-v2'}));
+  consentSave.addEventListener('click',()=>change('/api/ai/consent',{enabled:checkbox.checked,consentVersion:'workspace-ai-v2'}));
   lock.addEventListener('click',()=>{if(current && confirm(current.locked?'Unlock policy? AI remains disabled.':'Lock AI and revoke existing consent?'))change('/api/ai/lock',{locked:!current.locked});});
   history.addEventListener('click',async()=>{
     try{
