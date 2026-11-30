@@ -2,7 +2,7 @@ import { requirePlatformOwner } from './_shared/platform-owner.js';
 import { establishOwnerPreviewSession } from './_shared/owner-preview-access.js';
 import { isOwnerPreview, ownerPreviewSection } from './_shared/owner-preview.js';
 
-const V2_PATH = /^\/(?:financial-[a-z-]+(?:\.(?:html|css|js))?|renewal-ai-[a-z-]+(?:\.(?:html|css|js))?|api\/(?:financial|decisions|technology-graph)(?:\/.*)?|api\/renewals\/ai-[a-z0-9-]+)\/?$/;
+const V2_PATH = /^\/(?:owner-workspace(?:\.(?:html|css|js))?|financial-[a-z-]+(?:\.(?:html|css|js))?|renewal-ai-[a-z-]+(?:\.(?:html|css|js))?|api\/(?:financial|decisions|technology-graph)(?:\/.*)?|api\/renewals\/ai-[a-z0-9-]+)\/?$/;
 
 // Enforce same-origin browser mutations across the API surface.
 const SERVER_TO_SERVER = new Set([
@@ -22,6 +22,12 @@ export async function onRequest({ request, env, next }) {
         headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Vary': 'Origin' },
       });
     }
+  }
+  if (path === '/' && !url.search && (method === 'GET' || method === 'HEAD') && isOwnerPreview(request, env)) {
+    return new Response(null, {
+      status: 302,
+      headers: { Location: '/owner-workspace.html', 'Cache-Control': 'private, no-store' },
+    });
   }
   if (!V2_PATH.test(path)) return next();
   if (!isOwnerPreview(request, env)) {

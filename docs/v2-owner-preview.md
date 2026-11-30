@@ -11,7 +11,9 @@ Set `V2_OWNER_PREVIEW_ENABLED=true`, `PLATFORM_OWNER_EMAIL`, and `APP_URL=https:
 - `V2_ACCESS_TEAM_DOMAIN=https://saasspendtrack-pages.cloudflareaccess.com`
 - `V2_ACCESS_AUD` to the Application Audience (AUD) Tag of the owner-only Access application that protects the stable hostname. In Zero Trust, open Access controls → Applications → the owner-preview application → Edit → Additional settings.
 
-Cloudflare Access must forward `Cf-Access-Jwt-Assertion`. A verified platform owner opening either deep link receives an isolated preview session without email. The Worker serves the originally requested page directly. Assets and APIs require the established app session and retain their existing authorization checks. The Access-backed session expires by the JWT expiry. No migration is required.
+The stable preview opens the eight-module Owner workspace. Its summaries and scenario options use sample data. Financial Intelligence and AI Decision Analytics open their existing preview pages. The classic app is available at `/?workspace=classic`.
+
+Cloudflare Access must forward `Cf-Access-Jwt-Assertion`. A verified platform owner opening the workspace or either analytics deep link receives an isolated preview session without email. The Worker serves the originally requested page directly. Assets and APIs require the established app session and retain their existing authorization checks. The Access-backed session expires by the JWT expiry. No migration is required.
 
 The first preview uses `PUPM_ENABLED`, `DECISION_INTELLIGENCE_ENABLED`, `PLATFORM_AUDIT_ENABLED`, `AI_EXPLAINABILITY_ENABLED`, and `RENEWAL_AI_ANALYTICS_ENABLED`. Leave execution features off.
 
