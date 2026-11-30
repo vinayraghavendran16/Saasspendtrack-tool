@@ -128,8 +128,9 @@ console.log('Platform owner V2 demo authorization and launch targets passed');
 
 const { onRequestGet: documents } = await import('../functions/api/platform/documents.js');
 const privateFile = 'SaaS-Spend-Track-Capabilities.pdf';
+const diagramFile = 'SaaS-Spend-Track-Ingestion-Diagram.pdf';
 const bucket = {
-  async head(key) { return key === 'owner-documents/' + privateFile ? { size: 8 } : null; },
+  async head(key) { return [privateFile, diagramFile].some(file => key === 'owner-documents/' + file) ? { size: 8 } : null; },
   async get(key) { return await this.head(key) ? { body: '%PDF-1.7' } : null; },
 };
 const requestDocuments = (bindings, email, query = '') => documents({
@@ -143,13 +144,15 @@ assert.equal((await requestDocuments(env(customer), customer)).status, 403);
 assert.equal((await requestDocuments(env(customer), customer, '?file=' + privateFile)).status, 403);
 assert.equal((await requestDocuments(env(owner), owner, '?file=..%2Fsecret')).status, 404);
 const documentsList = await (await requestDocuments(env(owner), owner)).json();
-assert.equal(documentsList.documents.length, 12);
-assert.equal(documentsList.documents.filter(row => row.available).length, 1);
+assert.equal(documentsList.documents.length, 13);
+assert.equal(documentsList.documents.filter(row => row.available).length, 2);
 const documentDownload = await requestDocuments(env(owner), owner, '?file=' + privateFile);
 assert.equal(documentDownload.status, 200);
 assert.match(documentDownload.headers.get('cache-control'), /no-store/);
 assert.match(documentDownload.headers.get('content-disposition'), /attachment/);
 assert.equal(await documentDownload.text(), '%PDF-1.7');
+assert.equal((await requestDocuments(env(customer), customer, '?file=' + diagramFile)).status, 403);
+assert.equal((await requestDocuments(env(owner), owner, '?file=' + diagramFile)).status, 200);
 const missingBucket = await documents({ request: req('sst_session=' + validToken), env: env(owner) });
 assert.equal((await missingBucket.json()).storageAvailable, false);
 console.log('Owner Documents authorization, listing and download passed');
