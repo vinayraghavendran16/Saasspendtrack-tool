@@ -207,12 +207,15 @@ function detectTables(text) {
 const CONTRACT_CURRENCY_CODES = new Set(Intl.supportedValuesOf('currency'));
 const CONTRACT_PRICE_COLUMNS = {
   sku: ['sku', 'product code', 'item code', 'part number'],
-  product: ['product', 'description', 'item', 'service'],
+  product: ['product', 'description', 'item', 'service', 'services'],
   period: ['year', 'period', 'term year', 'contract year', 'billing period'],
+  startDate: ['order start date', 'service start date', 'start date'],
+  endDate: ['order end date', 'service end date', 'end date'],
+  termMonths: ['order term (months)', 'term (months)', 'term months'],
   currency: ['currency', 'ccy', 'currency code'],
   quantity: ['qty', 'quantity', 'seats', 'units', 'licenses', 'licences'],
-  unitPrice: ['unit price', 'unit cost', 'price per unit', 'price per seat'],
-  amount: ['total', 'extended', 'extended total', 'extended price', 'amount', 'line total', 'line amount', 'net amount', 'annual price', 'annual total'],
+  unitPrice: ['unit price', 'unit cost', 'price per unit', 'price per seat', 'monthly/unit price', 'monthly / unit price'],
+  amount: ['total', 'total price', 'extended', 'extended total', 'extended price', 'amount', 'line total', 'line amount', 'net amount', 'annual price', 'annual total'],
 };
 
 function contractPriceCells(line) {
@@ -228,7 +231,7 @@ function collapsedContractPriceHeader(line) {
     aliases.map(label => ({ label, key })));
   aliases.sort((a, b) => b.label.length - a.label.length);
   const columns = [];
-  let rest = line.trim().toLowerCase();
+  let rest = line.trim().toLowerCase().replace(/\*/g, '').replace(/\s*\/\s*/g, '/');
   while (rest) {
     const alias = aliases.find(({ label }) => rest === label || rest.startsWith(label + ' '));
     if (!alias) return [];
@@ -239,13 +242,19 @@ function collapsedContractPriceHeader(line) {
 }
 
 function collapsedContractPriceCells(line, columns) {
+  const date = '(?:[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{1,2}/[0-9]{1,2}/[0-9]{4})';
+  const money = '(?:(?:[A-Z]{3}|US\\$|CA\\$|NZ\\$|A\\$|[$€£₹])\\s*)?[0-9][0-9.,]*(?:\\s+[A-Z]{3})?';
   const parts = {
+    product: '.+?',
+    startDate: date,
+    endDate: date,
+    termMonths: '[0-9]{1,3}',
     sku: '[A-Za-z0-9][A-Za-z0-9._/-]*',
     period: '(?:Year[ \\t]+)?[0-9]{1,3}',
     currency: '[A-Z]{3}|US\\$|CA\\$|NZ\\$|A\\$|[€£₹]',
     quantity: '[0-9][0-9.,]*',
-    amount: '[0-9][0-9.,]*',
-    unitPrice: '[0-9][0-9.,]*',
+    amount: money,
+    unitPrice: money,
   };
   if (!columns.every(column => parts[column])) return [];
   const pattern = columns.map(column => '(' + parts[column] + ')').join('\\s+');
@@ -266,6 +275,47 @@ function contractPriceNumber(text) {
   return /^\d+(?:\.\d{1,2})?$/.test(value) && Number(value) <= Number.MAX_SAFE_INTEGER / 100 ? Number(value) : null;
 }
 
+function contractOrderTotal(line) {
+  const match = line.match(/^\s*(?:(?:grand|order)\s+total|total(?:\s+order\s+amount|\s+contract\s+value)?)\s*(?:[:=]\s*|\s+)(\S.*?)\s*$/i);
+  if (!match || !/\d/.test(match[1])) return null;
+  return {
+    amount: contractPriceNumber(match[1]),
+    currency: contractCurrency(match[1].match(/^(?:[A-Z]{3}\b|US\$|CA\$|NZ\$|A\$|[€£₹])|[A-Z]{3}$/i)?.[0]),
+  };
+}
+
+function contractOrderDate(value, monthFirst) {
+  const iso = value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const slash = value.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (!iso && !slash) return null;
+  const [year, month, day] = (iso ? iso.slice(1) : [slash[3], slash[monthFirst ? 1 : 2], slash[monthFirst ? 2 : 1]]).map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 &&
+    date.getUTCDate() === day ? date : null;
+}
+
+function reconcileContractOrder(rows, totals, currencies, workspaceCurrency) {
+  if (currencies.size !== 1 || !currencies.has(workspaceCurrency) || !rows.length || !totals.length) return null;
+  const term = rows[0];
+  if (!Number.isSafeInteger(term.termMonths) || term.termMonths <= 0 || !term.startDate || !term.endDate ||
+      term.startDate === term.endDate) return null;
+  const termMatchesDates = [true, false].some(monthFirst => {
+    const start = contractOrderDate(term.startDate, monthFirst);
+    const end = contractOrderDate(term.endDate, monthFirst);
+    if (!start || !end || end <= start) return false;
+    return Math.round((end - start) / (86400000 * 30.4375)) === term.termMonths;
+  });
+  if (!termMatchesDates) return null;
+  if (!rows.every(row => row.product && row.currency === workspaceCurrency && row.amount != null &&
+      row.termMonths === term.termMonths && row.startDate === term.startDate && row.endDate === term.endDate)) return null;
+  const cents = rows.reduce((sum, row) => sum + Math.round(row.amount * 100), 0);
+  if (!Number.isSafeInteger(cents) || !totals.every(total => total.currency === workspaceCurrency &&
+      total.amount != null && Math.round(total.amount * 100) === cents)) return null;
+  const annualCents = Math.round(cents / term.termMonths * 12);
+  if (!Number.isSafeInteger(annualCents)) return null;
+  return { total: cents / 100, annualized: annualCents / 100, termMonths: term.termMonths, currency: workspaceCurrency };
+}
+
 function contractPricingEvidence(text, workspaceCurrency) {
   const lines = text.split(/\r?\n/);
   const currencies = new Set();
@@ -273,6 +323,8 @@ function contractPricingEvidence(text, workspaceCurrency) {
   let header = null;
   let pricingTable = false;
   let additionalRows = 0;
+  const totalLines = new Set();
+  let pendingProduct = '';
   const addRow = (cells, evidence) => {
     const { sku, product, period, quantity, amount, unitPrice } = cells;
     const tokenCurrency = value => contractCurrency(value?.match(/^(?:[A-Z]{3}\b|US\$|CA\$|NZ\$|A\$|[€£₹])|[A-Z]{3}$/i)?.[0]);
@@ -283,6 +335,9 @@ function contractPricingEvidence(text, workspaceCurrency) {
       sku: sku?.slice(0, 100) || null,
       product: product?.slice(0, 120) || null,
       period: period?.slice(0, 80) || null,
+      startDate: cells.startDate?.slice(0, 30) || null,
+      endDate: cells.endDate?.slice(0, 30) || null,
+      termMonths: contractPriceNumber(cells.termMonths),
       currency: codes.size === 1 ? [...codes][0] : null,
       quantity: contractPriceNumber(quantity),
       unitPrice: contractPriceNumber(unitPrice),
@@ -292,18 +347,22 @@ function contractPricingEvidence(text, workspaceCurrency) {
   };
 
   for (const line of lines) {
+    if (contractOrderTotal(line)) totalLines.add(line.trim());
     let values = contractPriceCells(line);
     const columns = values.length === 1 ? collapsedContractPriceHeader(line) :
-      values.map(value => Object.keys(CONTRACT_PRICE_COLUMNS).find(key => CONTRACT_PRICE_COLUMNS[key].includes(value.toLowerCase())));
+      values.map(value => Object.keys(CONTRACT_PRICE_COLUMNS).find(key => CONTRACT_PRICE_COLUMNS[key].includes(value.toLowerCase().replace(/\*/g, '').replace(/\s*\/\s*/g, '/'))));
     if (columns.some(key => key === 'amount' || key === 'unitPrice') &&
         columns.some(key => key === 'sku' || key === 'product' || key === 'period' || key === 'quantity')) {
       header = columns;
+      pendingProduct = '';
       pricingTable = true;
       continue;
     }
     if (!line.trim() || /^\s*[|: -]+\s*$/.test(line)) continue;
     if (!header || /^\s*(?:subtotal|grand total|total|tax|notes?|payment terms)\b/i.test(line)) {
+      if (pendingProduct) addRow({}, pendingProduct);
       header = null;
+      pendingProduct = '';
       continue;
     }
     if (values.length !== header.length) {
@@ -313,12 +372,22 @@ function contractPricingEvidence(text, workspaceCurrency) {
     if (values.length !== header.length) {
       // Keep a visibly misaligned row for review without assigning values to the wrong columns.
       if (values.length > 1 || /\d.*\d/.test(line)) addRow({}, line.trim());
-      else header = null;
+      else if (header[0] === 'product' && header.includes('termMonths') && line.trim().length <= 180 && !pendingProduct) {
+        pendingProduct = line.trim();
+      } else {
+        if (pendingProduct) addRow({}, pendingProduct);
+        pendingProduct = '';
+        header = null;
+      }
       continue;
     }
     const cells = Object.fromEntries(header.flatMap((key, i) => key ? [[key, values[i]]] : []));
-    if (cells.amount || cells.unitPrice || cells.quantity) addRow(cells, line.trim());
+    if (pendingProduct && cells.product) cells.product = pendingProduct + ' ' + cells.product;
+    if (cells.amount || cells.unitPrice || cells.quantity) addRow(cells, [pendingProduct, line.trim()].filter(Boolean).join(' '));
+    pendingProduct = '';
   }
+
+  if (pendingProduct) addRow({}, pendingProduct);
 
   // Label/value blocks commonly survive OCR even when column spacing does not.
   if (!pricingTable) {
@@ -355,7 +424,15 @@ function contractPricingEvidence(text, workspaceCurrency) {
     /\b(?:fee|fees|price|pricing|total|amount)\b|[$€£₹]/i.test(text);
   const needsReview = pricingTable || rows.length > 0 || hasRamp || currencies.size > 1 ||
     [...currencies].some(code => code !== workspaceCurrency);
-  return needsReview ? { rows, currencies: [...currencies], additionalRows } : null;
+  if (!needsReview) return null;
+  const totals = [...totalLines];
+  const reconciled = hasRamp || additionalRows ? null
+    : reconcileContractOrder(rows, totals.map(contractOrderTotal), currencies, workspaceCurrency);
+  return {
+    rows, currencies: [...currencies], additionalRows,
+    ...(totals.length ? { totals: totals.slice(0, 12).map(line => line.slice(0, 360)) } : {}),
+    ...(reconciled ? { reconciled } : {}),
+  };
 }
 
 function assessContractIngestion(text, workspaceCurrency = state.settings?.currency || 'USD') {
@@ -369,18 +446,22 @@ function contractIngestionReviewHtml(review, canConfirm = false) {
   if (!review) return '';
   const pricing = review.pricing;
   const notice = review.notice;
+  const reconciled = pricing?.reconciled;
   const currencies = Array.isArray(pricing?.currencies) ? pricing.currencies.filter(code => typeof code === 'string') : [];
   const rows = Array.isArray(pricing?.rows) ? pricing.rows.filter(row => row && typeof row === 'object') : [];
+  const totals = Array.isArray(pricing?.totals) ? pricing.totals.filter(line => typeof line === 'string') : [];
   const candidates = reviewedNoticeCandidates(notice);
   const confirmedDays = candidates.some(candidate => candidate.days === notice.confirmedDays) ? notice.confirmedDays : null;
   return `<section class="panel" style="margin-top:16px">
     <h3>Extraction review</h3>
     ${pricing ? `<h4>Pricing evidence</h4>
       <p>Compare these values with the original. Pricing evidence is excluded from spend calculations.${currencies.length ? ' Detected currencies: ' + escapeHtml(currencies.join(', ')) + '.' : ''}</p>
+      ${totals.length ? `<ul aria-label="Order totals in the source">${totals.map(line => `<li>${escapeHtml(line)}</li>`).join('')}</ul>` : ''}
+      ${reconciled && Number.isFinite(reconciled.total) && Number.isFinite(reconciled.annualized) ? `<p><strong>Reconciled order total</strong> ${escapeHtml(reconciled.currency)} ${escapeHtml(reconciled.total.toFixed(2))} over ${escapeHtml(String(reconciled.termMonths))} months. <strong>Average annual cost</strong> ${escapeHtml(reconciled.currency)} ${escapeHtml(reconciled.annualized.toFixed(2))}. Actual payments may differ. Check the billing schedule.</p>` : ''}
       ${rows.length ? `<div class="table-wrap"><table class="sub-table"><thead><tr>
-        <th>SKU / Product</th><th>Period</th><th>Currency</th><th>Quantity</th><th>Unit price</th><th>Line amount</th><th>Source text</th>
+        <th>SKU / Product</th><th>Period / Term</th><th>Currency</th><th>Quantity</th><th>Unit price</th><th>Line amount</th><th>Source text</th>
       </tr></thead><tbody>${rows.map(row => `<tr>${[
-        [row.sku, row.product].filter(Boolean).join(' / '), row.period, row.currency, row.quantity, row.unitPrice, row.amount, row.evidence,
+        [row.sku, row.product].filter(Boolean).join(' / '), [row.period, row.termMonths ? row.termMonths + ' months' : '', row.startDate && row.endDate ? row.startDate + ' – ' + row.endDate : ''].filter(Boolean).join(' · '), row.currency, row.quantity, row.unitPrice, row.amount, row.evidence,
       ].map(value => `<td>${escapeHtml(String(value ?? ''))}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`
       : '<p>Review the pricing terms in the original document.</p>'}
       ${Number.isSafeInteger(pricing.additionalRows) && pricing.additionalRows > 0 ? `<p>${pricing.additionalRows} more rows in the source document. Review the original for the full schedule.</p>` : ''}` : ''}
@@ -815,8 +896,11 @@ function pdfTextLines(items) {
       const [, , , , x, y] = item.transform;
       const [, , , , previousX, previousY] = previous.transform;
       const height = Math.max(item.height, previous.height, 1);
-      if (previous.hasEOL || Math.abs(y - previousY) > height * 0.4) text += '\n';
-      else if (x - previousX - previous.width > height * 0.8) text += '  ';
+      const sameRow = Math.abs(y - previousY) <= height * 0.4;
+      const columnGap = x - previousX - previous.width > height * 0.8;
+      // Some PDF cells end with an EOL despite sharing a baseline.
+      if (sameRow && columnGap) text += '  ';
+      else if (!sameRow || previous.hasEOL) text += '\n';
     }
     text += item.str;
     previous = item;
@@ -848,6 +932,7 @@ async function readContractUpload(file, onProgress = () => {}, includePdf = fals
     if (!worker) {
       const tesseract = await loadTesseract();
       worker = await tesseract.createWorker('eng');
+      await worker.setParameters?.({ preserve_interword_spaces: '1' });
     }
     const result = await worker.recognize(image);
     return result.data.text.trim();

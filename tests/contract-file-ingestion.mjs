@@ -85,6 +85,13 @@ const context = {
   file: { name: 'contract.pdf', type: '', async arrayBuffer() { return new ArrayBuffer(10); } },
 };
 runInNewContext(source.replace(/import\('[^']+'\)/, 'pdfLibrary'), context);
+const cells = [
+  { str: 'Services', transform: [1, 0, 0, 1, 20, 100], width: 45, height: 10, hasEOL: true },
+  { str: 'Total Price', transform: [1, 0, 0, 1, 180, 100], width: 50, height: 10, hasEOL: true },
+  { str: 'Core', transform: [1, 0, 0, 1, 20, 80], width: 45, height: 10 },
+];
+assert.equal(context.pdfTextLines(cells), 'Services  Total Price\nCore');
+
 const result = await runInNewContext('readContractUpload(file)', context);
 assert.deepEqual(visited, [1, 2, 3, 4, 5, 6, 7]);
 assert.deepEqual(cleaned, visited);
