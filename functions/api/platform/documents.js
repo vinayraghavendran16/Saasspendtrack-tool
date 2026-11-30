@@ -13,6 +13,7 @@ const catalog = [
   ['Product and operations', 'User acceptance test', 'User-Acceptance-Test.pdf'],
   ['Product and operations', 'Customer readiness review', 'SaaS-Spend-Track-Customer-Readiness-Review.pdf'],
   ['Product and operations', 'Contract ingestion accuracy review', 'Contract-Ingestion-Accuracy-Review.pdf'],
+  ['Product and operations', 'Ingestion architecture and accuracy', 'SaaS-Spend-Track-Ingestion-Diagram.pdf'],
   ['Product and operations', 'Score logic workbook', 'SaaS-Spend-Track-Score-Logic.xlsx'],
 ];
 const prefix = 'owner-documents/';
