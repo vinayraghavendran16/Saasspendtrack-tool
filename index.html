@@ -6903,7 +6903,7 @@ function extractContract(text) {
 
 function renderExtract(result) {
   const items = [
-    { key: 'renewalType', label: 'Renewal type', missing: 'Not detected - assume auto-renew and confirm with counterparty.' },
+    { key: 'renewalType', label: 'Renewal type', missing: 'Renewal type not detected. Check the governing agreement.' },
     { key: 'noticePeriod', label: 'Notice period to cancel', missing: 'Not detected.' },
     { key: 'termLength', label: 'Term length', missing: 'Not detected.' },
     { key: 'priceCap', label: 'Price-escalation cap', missing: 'No cap detected - renewal price could rise unlimited.' },
@@ -7972,11 +7972,20 @@ function contractPricingEvidence(text, workspaceCurrency) {
   };
 }
 
+function extractRenewalPricingRestriction(text) {
+  const sentences = text.split(/\r?\n[ \t]*\r?\n/).flatMap(paragraph =>
+    paragraph.replace(/\s+/g, ' ').split(/(?<=[.!?])\s+(?=[A-Z])/));
+  return sentences.find(sentence => /\brenewals?\b/i.test(sentence) &&
+    /\b(?:ineligible|not eligible|does not apply|will not apply|excluded|shall not apply)\b/i.test(sentence) &&
+    /\b(?:pricing schedule|price schedule|pricing terms|pricing in this order form)\b/i.test(sentence))?.trim().slice(0, 650) || null;
+}
+
 function assessContractIngestion(text, workspaceCurrency = state.settings?.currency || 'USD') {
   const pricing = contractPricingEvidence(text, workspaceCurrency);
   const notices = extractNoticeCandidates(text);
   const notice = notices.length > 1 ? { candidates: notices, confirmedDays: null } : null;
-  return pricing || notice ? { pricing, notice } : null;
+  const renewalPricing = extractRenewalPricingRestriction(text);
+  return pricing || notice || renewalPricing ? { pricing, notice, renewalPricing } : null;
 }
 
 function contractIngestionReviewHtml(review, canConfirm = false) {
@@ -8002,6 +8011,7 @@ function contractIngestionReviewHtml(review, canConfirm = false) {
       ].map(value => `<td>${escapeHtml(String(value ?? ''))}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`
       : '<p>Review the pricing terms in the original document.</p>'}
       ${Number.isSafeInteger(pricing.additionalRows) && pricing.additionalRows > 0 ? `<p>${pricing.additionalRows} more rows in the source document. Review the original for the full schedule.</p>` : ''}` : ''}
+    ${review.renewalPricing ? `<h4>Renewal pricing restriction</h4><p>${escapeHtml(review.renewalPricing)}</p>` : ''}
     ${candidates.length ? `<h4>Notice period</h4>
       <p>${confirmedDays == null ? 'Conflicting periods were found. The cancellation deadline is withheld until you confirm the applicable term.' : `Confirmed notice period: ${confirmedDays} days.`}</p>
       <ul>${candidates.map(candidate => `<li><strong>${candidate.days} days</strong> · ${escapeHtml(candidate.snippet)}</li>`).join('')}</ul>
@@ -8445,13 +8455,94 @@ function pdfTextLines(items) {
   return text.trim();
 }
 
+// PDF text objects can be emitted column-first. Use page coordinates to
+// rebuild this order-table layout before the text parser sees the page.
+function pdfOrderTableText(items, rowTolerance = 2) {
+  const points = items.flatMap((item, index) => {
+    if (!item.str?.trim() || !Array.isArray(item.transform) || item.transform.length < 6) return [];
+    const [,,,, x, y] = item.transform;
+    return Number.isFinite(x) && Number.isFinite(y) ? [{ item, index, x, y }] : [];
+  }).sort((a, b) => b.y - a.y || a.x - b.x);
+  const lines = [];
+  for (const point of points) {
+    let line = lines.at(-1);
+    if (!line || line.y - point.y > rowTolerance) {
+      line = { y: point.y, points: [] };
+      lines.push(line);
+    }
+    line.points.push(point);
+  }
+  for (const line of lines) {
+    line.points.sort((a, b) => a.x - b.x);
+    line.text = line.points.map(point => point.item.str.trim()).join(' ');
+  }
+
+  const header = ['Services', 'Order Start Date', 'Order End Date', 'Order Term (months)', 'Monthly/Unit Price', 'Quantity', 'Total Price'];
+  const keys = ['product', 'startDate', 'endDate', 'termMonths', 'unitPrice', 'quantity', 'amount'];
+  for (let start = 0; start < lines.length; start++) {
+    const service = lines[start].points.find(point => /^services$/i.test(point.item.str.trim()));
+    if (!service) continue;
+    let headingStart = start;
+    while (headingStart > 0 && start - headingStart < 3) {
+      const above = lines[headingStart - 1];
+      if (above.y - lines[start].y > 28 || above.points[0].x < service.x + 30 ||
+          !/\b(?:order|start|end|date|term|months|monthly|unit|price|quantity|total)\b/i.test(above.text)) break;
+      headingStart--;
+    }
+    for (let end = start; end < Math.min(start + 5, lines.length); end++) {
+      const heading = lines.slice(headingStart, end + 1).map(line => line.text).join(' ');
+      if (!/\btotal\s+price\b/i.test(heading) || !/\bquantity\b/i.test(heading) ||
+          !/\bunit\s+price\b/i.test(heading) || !/\bmonths\b/i.test(heading)) continue;
+      const rows = [];
+      let prefix = '';
+      for (let i = end + 1; i < lines.length && i <= end + 160; i++) {
+        const line = lines[i];
+        const total = contractOrderTotal(line.text);
+        if (total) {
+          if (!rows.length || prefix || total.amount == null || total.currency == null) break;
+          const amounts = rows.map(row => contractPriceNumber(row[6]));
+          if (amounts.some(value => value == null) ||
+              amounts.reduce((sum, value) => sum + Math.round(value * 100), 0) !== Math.round(total.amount * 100)) break;
+          const selected = new Set(lines.slice(headingStart, i + 1).flatMap(row => row.points.map(point => point.index)));
+          const first = Math.min(...selected);
+          const before = items.slice(0, first);
+          const after = items.slice(first).filter((_, offset) => !selected.has(first + offset));
+          const table = [header.join(' | '), ...rows.map(row => row.join(' | ')), line.text].join('\n');
+          return [pdfTextLines(before), table, pdfTextLines(after)].filter(Boolean).join('\n\n');
+        }
+        const row = collapsedContractPriceCells(line.text, keys);
+        if (row.length) {
+          if (prefix) row[0] = prefix + ' ' + row[0];
+          rows.push(row);
+          prefix = '';
+          continue;
+        }
+        // Wrapped product names occupy the left column only. Assign them by
+        // visual proximity to the adjacent priced row.
+        const previous = lines[i - 1];
+        const following = lines[i + 1];
+        if (!following || prefix || line.text.length > 160 ||
+            line.points.some(point => point.x < service.x - 4 || point.x > service.x + 175) ||
+            /\b(?:USD|EUR|GBP|subtotal|tax|payment terms)\b/i.test(line.text) ||
+            /\b\d{1,2}\/\d{1,2}\/\d{4}\b/.test(line.text)) break;
+        if (rows.length && previous.y - line.y <= line.y - following.y) {
+          rows.at(-1)[0] += ' ' + line.text;
+        } else {
+          prefix = line.text;
+        }
+      }
+    }
+  }
+  return null;
+}
+
 function hasReadableContractText(text) {
   // Preserve numeric tables and non-English text. Replacement glyphs do not count.
   const visible = text.replace(/\s/g, '');
   return (visible.match(/[\p{L}\p{N}]/gu) || []).length > visible.length / 3;
 }
 
-async function readContractUpload(file, onProgress = () => {}, includePdf = false) {
+async function readContractUpload(file, onProgress = () => {}, includePdf = false, useVerifiedLayout = () => false) {
   const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
   const isImage = /^image\//.test(file.type) || /\.(png|jpe?g)$/i.test(file.name);
   if (!isPdf && !isImage) {
@@ -8493,11 +8584,19 @@ async function readContractUpload(file, onProgress = () => {}, includePdf = fals
     const doc = await loadingTask.promise;
     const pages = [];
     const ocrPages = [];
+    let layout = null;
+    let coverText = '';
     for (let number = 1; number <= doc.numPages; number++) {
       onProgress(`Reading page ${number} of ${doc.numPages}`, Math.floor((number - 1) / doc.numPages * 100));
       const page = await doc.getPage(number);
       try {
-        const nativeText = pdfTextLines((await page.getTextContent()).items);
+        const { items } = await page.getTextContent();
+        const linearText = pdfTextLines(items);
+        if (number === 1) coverText = linearText;
+        let orderTable = pdfOrderTableText(items);
+        if (!orderTable && useVerifiedLayout(coverText)) orderTable = pdfOrderTableText(items, 4);
+        if (orderTable) layout = 'positioned-order-table';
+        const nativeText = orderTable || linearText;
         const { fnArray, argsArray } = await page.getOperatorList();
         const hasNativeText = hasReadableContractText(nativeText);
         const hasImage = fnArray.some((op, i) => {
@@ -8558,7 +8657,7 @@ async function readContractUpload(file, onProgress = () => {}, includePdf = fals
     }
     if (!pages.length) throw new Error('No readable text found in the PDF.');
     onProgress(`${doc.numPages} pages read`, 100);
-    return { text: pages.join('\n\n'), ocrUsed: ocrPages.length > 0, pdfOpts, pageCount: doc.numPages, ocrPages };
+    return { text: pages.join('\n\n'), ocrUsed: ocrPages.length > 0, pdfOpts, pageCount: doc.numPages, ocrPages, layout };
   } finally {
     await Promise.allSettled([loadingTask?.destroy(), worker?.terminate()]);
   }
@@ -8592,8 +8691,21 @@ function classifyContractDocument(text) {
   return 'unverified';
 }
 
-async function readAdmittedContractUpload(...args) {
-  const result = await readContractUpload(...args);
+function documentProfileVendor(value) {
+  return String(value || '').normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ').slice(0, 100);
+}
+
+async function readAdmittedContractUpload(file, onProgress, includePdf) {
+  const subscriptions = typeof state === 'undefined' ? [] : state.subscriptions;
+  const result = await readContractUpload(file, onProgress, includePdf, coverText => {
+    if (!/\border form\b/i.test(coverText) || typeof extractVendorName !== 'function') return false;
+    const vendor = documentProfileVendor(extractVendorName(coverText));
+    return Boolean(vendor && subscriptions?.some(sub => {
+      const profile = sub.contract?.documentProfile;
+      return !sub.fromPreset && profile?.confirmed === true && profile.type === 'order-form' &&
+        profile.layout === 'positioned-order-table' && profile.vendor === vendor;
+    }));
+  });
   const decision = classifyContractDocument(result.text);
   if (decision !== 'contract') {
     const error = new Error(decision === 'non_contract'
@@ -8774,6 +8886,7 @@ async function uploadSignedMsa(subId) {
       }
       addMsaNoticeEvidence(sub, clauses, text);
       const added = mergeMsaClauses(sub, clauses);
+      if (!sub.fromPreset) sub.msaDocumentProfile = contractDocumentProfile(text, sub.vendor || sub.name, null, clauses, 'msa');
       sub.msaUploaded = true; sub.msaName = f.name; sub.msaValidated = false; sub.msaAt = new Date().toISOString();
       if (pdfOpts) { try { await savePdfForSub('msa:' + sub.id, pdfOpts.pdfBase64, f.name); } catch (_) {} }
       save(); renderAll();
@@ -8939,6 +9052,7 @@ function openContractDetail(id) {
       </div>`;
     }).join('')}</div>
     ${contractIngestionReviewHtml(c.ingestionReview, true)}
+    <div data-document-profiles></div>
     ${msaBlockHtml(sub)}
     ${contractExtrasHtml(sub)}
     <div class="actions" style="margin-top:16px;display:flex;gap:8px;justify-content:flex-end">
@@ -8947,6 +9061,7 @@ function openContractDetail(id) {
     </div>
   `;
   bindContractIngestionReview(modal, sub);
+  bindDocumentProfiles(modal, sub);
 }
 
 /* ---------------------------------------------------------------- RENDER: Risk Analytics */
@@ -9537,6 +9652,50 @@ function resolveContractImport(name, opts, ingestionReview) {
   return findContractDuplicate(name, opts.sourceHash, ingestionReview);
 }
 
+function contractDocumentProfile(text, vendor, layout, clauses, typeHint) {
+  const opening = text.split(/\r?\n/).filter(line => line.trim()).slice(0, 14).join(' ');
+  let type = typeHint || 'agreement';
+  if (!typeHint) {
+    if (/\b(?:amendment|addendum)\b/i.test(opening)) type = 'amendment';
+    else if (/\b(?:order form|purchase order)\b/i.test(opening)) type = 'order-form';
+    else if (/\bmaster (?:services?|subscription|software|licen[cs]e) agreement\b/i.test(opening)) type = 'msa';
+    else if (/\bstatement of work\b/i.test(opening)) type = 'statement-of-work';
+  }
+  return {
+    vendor: documentProfileVendor(vendor),
+    type,
+    layout: type === 'order-form' ? layout || null : null,
+    clauses: CLAUSE_LIBRARY.map(clause => contractClauseKey(clause.id))
+      .filter(key => clauses[key] != null && clauses[key] !== '' && clauses[key] !== false),
+    confirmed: false,
+  };
+}
+
+function bindDocumentProfiles(modal, sub) {
+  const host = modal.querySelector('[data-document-profiles]');
+  if (!host || sub.fromPreset) return;
+  const profiles = [sub.contract?.documentProfile, sub.msaDocumentProfile].filter(Boolean);
+  for (const profile of profiles) {
+    const line = document.createElement('p');
+    const label = {
+      'order-form': 'Order form', msa: 'Master agreement', amendment: 'Amendment',
+      'statement-of-work': 'Statement of work', agreement: 'Agreement',
+    }[profile.type] || 'Agreement';
+    line.textContent = label + (profile.confirmed ? ' · Confirmed signed and reviewed' : ' · Unreviewed');
+    const action = document.createElement('button');
+    action.type = 'button';
+    action.className = 'icon-btn';
+    action.textContent = profile.confirmed ? 'Undo confirmation' : 'Confirm signed and reviewed';
+    action.addEventListener('click', () => {
+      if (!state.subscriptions.includes(sub)) return;
+      profile.confirmed = !profile.confirmed;
+      save();
+      openContractDetail(sub.id);
+    });
+    host.append(line, action);
+  }
+}
+
 function ingestContractAsDraft(text, fileName, ocrUsed, opts) {
   opts = opts || {};
   const ex = deepExtract(text || '');
@@ -9553,7 +9712,23 @@ function ingestContractAsDraft(text, fileName, ocrUsed, opts) {
   // An exact re-upload is a no-op. Documents requiring review stay separate
   // from existing vendor records until the customer checks the source.
   const dup = resolveContractImport(name, opts, ingestionReview);
-  if (dup && dup.kind === 'exact') return { sub: dup.sub, ex, isNew: false, duplicate: 'exact' };
+  if (dup?.kind === 'exact') {
+    const sub = dup.sub;
+    const contract = sub.contract;
+    const saved = contract.ingestionReview;
+    const pricing = !saved?.pricing?.reconciled && ingestionReview?.pricing?.reconciled ? ingestionReview.pricing : null;
+    const renewalPricing = !saved?.renewalPricing ? ingestionReview?.renewalPricing : null;
+    if (!pricing && !renewalPricing) return { sub, ex, isNew: false, duplicate: 'exact' };
+    contract.ingestionReview = {
+      ...saved,
+      ...(pricing ? { pricing } : {}),
+      ...(renewalPricing ? { renewalPricing } : {}),
+    };
+    if (!sub.fromPreset && (!contract.documentProfile || (pricing && !contract.documentProfile.layout))) {
+      contract.documentProfile = contractDocumentProfile(text, sub.vendor || facts.vendorName || name, opts.layout, contract);
+    }
+    return { sub, ex, isNew: false, duplicate: 'recovered' };
+  }
   const existing = dup?.sub || (!ingestionReview && state.subscriptions.find(s => !s.contract?.ingestionReview && s.name.toLowerCase() === name.toLowerCase()));
   const subId = existing ? existing.id : (() => {
     const s = { id: crypto.randomUUID(), name, cost: 0, cycle: 'yearly', category: '', team: '', renewal: null, notes: `Draft from contract ingest${ocrUsed ? ' (OCR)' : ''}`, url: '', active: true };
@@ -9579,7 +9754,7 @@ function ingestContractAsDraft(text, fileName, ocrUsed, opts) {
   const c = ex.clauses;
   sub.contract = {
     renewalType: c.renewal?.value || null,
-    autoRenew: c.renewal?.value === 'Auto-renew',
+    autoRenew: c.renewal ? c.renewal.value === 'Auto-renew' : null,
     renewalEvidence: c.renewal?.snippet || null,
     noticeDays: c.notice?.days || null,
     termLength: c.term?.value || null,
@@ -9603,6 +9778,9 @@ function ingestContractAsDraft(text, fileName, ocrUsed, opts) {
     ...(ingestionReview ? { ingestionReview } : {}),
     sourceHash: opts.sourceHash || (sub.contract && sub.contract.sourceHash) || null,
   };
+  if (opts.sourceHash && !sub.fromPreset) {
+    sub.contract.documentProfile = contractDocumentProfile(text, sub.vendor || facts.vendorName || name, opts.layout, sub.contract);
+  }
   return { sub, ex, isNew: !existing, duplicate: dup?.kind === 'target' ? 'target' : existing ? 'name' : null };
 }
 
@@ -9717,12 +9895,12 @@ async function processSubscriptionContractUpload(f, targetSubId) {
   // nothing but fill that panel, so with no subscription to attach to
   // (e.g. a brand-new workspace from onboarding) the contract vanished.
   try {
-    const { text, ocrUsed, pdfOpts } = await readAdmittedContractUpload(f, stage => setContractProcessing(stage), true);
+    const { text, ocrUsed, pdfOpts, layout } = await readAdmittedContractUpload(f, stage => setContractProcessing(stage), true);
     textarea.value = text;
     renderExtract(extractContract(text));
     setContractProcessing('Extracting contract terms…');
     const sourceHash = await contractSourceHash(f);
-    const opts = Object.assign({ sourceHash, targetSubId }, pdfOpts || {});
+    const opts = Object.assign({ sourceHash, targetSubId, layout }, pdfOpts || {});
     const { sub, duplicate } = ingestContractFromBrowser(text, f.name, ocrUsed, opts);
     // Store the original PDF so it can be downloaded from the contract later.
     if (pdfOpts && sub && duplicate !== 'exact') {
@@ -9734,6 +9912,7 @@ async function processSubscriptionContractUpload(f, targetSubId) {
     const tag = ocrUsed ? 'OCR' : '';
     let msg;
     if (duplicate === 'exact') msg = `That's an exact duplicate of "${sub.name}" - already on file, nothing changed.`;
+    else if (duplicate === 'recovered') msg = `Refreshed the extraction evidence for "${sub.name}". Review it in Contract terms.`;
     else if (targetSubId) msg = `Contract uploaded for ${sub.name}. Review the extracted terms against the signed document.`;
     else if (duplicate === 'name') msg = `Updated "${sub.name}"${tag ? ` (${tag})` : ''} - a contract for this vendor was already on file.`;
     else msg = `Saved "${sub.name}"${tag ? ` (${tag})` : ''} as a draft. ${sub.contract?.ingestionReview ? 'Review the extracted evidence in Contract terms.' : 'Review its cost and renewal in Subscriptions.'}`;
@@ -9768,9 +9947,9 @@ async function bulkContractUpload(files) {
   for (const file of files) {
     const bar = document.createElement('div'); bar.textContent = '• ' + file.name + ' - reading…'; status.appendChild(bar);
     try {
-      const { text, ocrUsed, pdfOpts, pageCount } = await readAdmittedContractUpload(file, (stage, pct) => { bar.textContent = `• ${file.name} - ${stage} (${pct}%)`; }, true);
+      const { text, ocrUsed, pdfOpts, pageCount, layout } = await readAdmittedContractUpload(file, (stage, pct) => { bar.textContent = `• ${file.name} - ${stage} (${pct}%)`; }, true);
       const sourceHash = await contractSourceHash(file);
-      const opts = Object.assign({ sourceHash }, pdfOpts || {});
+      const opts = Object.assign({ sourceHash, layout }, pdfOpts || {});
       const { sub, duplicate } = ingestContractFromBrowser(text, file.name, ocrUsed, opts);
       if (duplicate !== 'exact') changed = true;
       if (pdfOpts && sub && duplicate !== 'exact') { sub.hasPdf = true; sub.pdfName = file.name; try { await savePdfForSub(sub.id, pdfOpts.pdfBase64, file.name); } catch (_) {} }
@@ -9785,7 +9964,7 @@ async function bulkContractUpload(files) {
         } else {
           bar.append(needsReview ? 'Needs review' : conf);
         }
-        bar.append(`${pageCount ? ` · ${pageCount} pages read` : ''}${ocrUsed ? ' · OCR' : ''}${duplicate === 'name' ? ' · updated existing' : ''}`);
+        bar.append(`${pageCount ? ` · ${pageCount} pages read` : ''}${ocrUsed ? ' · OCR' : ''}${duplicate === 'name' ? ' · updated existing' : duplicate === 'recovered' ? ' · refreshed evidence' : ''}`);
       }
       offerContractAiReview(bar, file, text);
     } catch (e) {

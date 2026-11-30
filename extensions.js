@@ -435,11 +435,20 @@ function contractPricingEvidence(text, workspaceCurrency) {
   };
 }
 
+function extractRenewalPricingRestriction(text) {
+  const sentences = text.split(/\r?\n[ \t]*\r?\n/).flatMap(paragraph =>
+    paragraph.replace(/\s+/g, ' ').split(/(?<=[.!?])\s+(?=[A-Z])/));
+  return sentences.find(sentence => /\brenewals?\b/i.test(sentence) &&
+    /\b(?:ineligible|not eligible|does not apply|will not apply|excluded|shall not apply)\b/i.test(sentence) &&
+    /\b(?:pricing schedule|price schedule|pricing terms|pricing in this order form)\b/i.test(sentence))?.trim().slice(0, 650) || null;
+}
+
 function assessContractIngestion(text, workspaceCurrency = state.settings?.currency || 'USD') {
   const pricing = contractPricingEvidence(text, workspaceCurrency);
   const notices = extractNoticeCandidates(text);
   const notice = notices.length > 1 ? { candidates: notices, confirmedDays: null } : null;
-  return pricing || notice ? { pricing, notice } : null;
+  const renewalPricing = extractRenewalPricingRestriction(text);
+  return pricing || notice || renewalPricing ? { pricing, notice, renewalPricing } : null;
 }
 
 function contractIngestionReviewHtml(review, canConfirm = false) {
@@ -465,6 +474,7 @@ function contractIngestionReviewHtml(review, canConfirm = false) {
       ].map(value => `<td>${escapeHtml(String(value ?? ''))}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`
       : '<p>Review the pricing terms in the original document.</p>'}
       ${Number.isSafeInteger(pricing.additionalRows) && pricing.additionalRows > 0 ? `<p>${pricing.additionalRows} more rows in the source document. Review the original for the full schedule.</p>` : ''}` : ''}
+    ${review.renewalPricing ? `<h4>Renewal pricing restriction</h4><p>${escapeHtml(review.renewalPricing)}</p>` : ''}
     ${candidates.length ? `<h4>Notice period</h4>
       <p>${confirmedDays == null ? 'Conflicting periods were found. The cancellation deadline is withheld until you confirm the applicable term.' : `Confirmed notice period: ${confirmedDays} days.`}</p>
       <ul>${candidates.map(candidate => `<li><strong>${candidate.days} days</strong> · ${escapeHtml(candidate.snippet)}</li>`).join('')}</ul>
@@ -908,13 +918,94 @@ function pdfTextLines(items) {
   return text.trim();
 }
 
+// PDF text objects can be emitted column-first. Use page coordinates to
+// rebuild this order-table layout before the text parser sees the page.
+function pdfOrderTableText(items, rowTolerance = 2) {
+  const points = items.flatMap((item, index) => {
+    if (!item.str?.trim() || !Array.isArray(item.transform) || item.transform.length < 6) return [];
+    const [,,,, x, y] = item.transform;
+    return Number.isFinite(x) && Number.isFinite(y) ? [{ item, index, x, y }] : [];
+  }).sort((a, b) => b.y - a.y || a.x - b.x);
+  const lines = [];
+  for (const point of points) {
+    let line = lines.at(-1);
+    if (!line || line.y - point.y > rowTolerance) {
+      line = { y: point.y, points: [] };
+      lines.push(line);
+    }
+    line.points.push(point);
+  }
+  for (const line of lines) {
+    line.points.sort((a, b) => a.x - b.x);
+    line.text = line.points.map(point => point.item.str.trim()).join(' ');
+  }
+
+  const header = ['Services', 'Order Start Date', 'Order End Date', 'Order Term (months)', 'Monthly/Unit Price', 'Quantity', 'Total Price'];
+  const keys = ['product', 'startDate', 'endDate', 'termMonths', 'unitPrice', 'quantity', 'amount'];
+  for (let start = 0; start < lines.length; start++) {
+    const service = lines[start].points.find(point => /^services$/i.test(point.item.str.trim()));
+    if (!service) continue;
+    let headingStart = start;
+    while (headingStart > 0 && start - headingStart < 3) {
+      const above = lines[headingStart - 1];
+      if (above.y - lines[start].y > 28 || above.points[0].x < service.x + 30 ||
+          !/\b(?:order|start|end|date|term|months|monthly|unit|price|quantity|total)\b/i.test(above.text)) break;
+      headingStart--;
+    }
+    for (let end = start; end < Math.min(start + 5, lines.length); end++) {
+      const heading = lines.slice(headingStart, end + 1).map(line => line.text).join(' ');
+      if (!/\btotal\s+price\b/i.test(heading) || !/\bquantity\b/i.test(heading) ||
+          !/\bunit\s+price\b/i.test(heading) || !/\bmonths\b/i.test(heading)) continue;
+      const rows = [];
+      let prefix = '';
+      for (let i = end + 1; i < lines.length && i <= end + 160; i++) {
+        const line = lines[i];
+        const total = contractOrderTotal(line.text);
+        if (total) {
+          if (!rows.length || prefix || total.amount == null || total.currency == null) break;
+          const amounts = rows.map(row => contractPriceNumber(row[6]));
+          if (amounts.some(value => value == null) ||
+              amounts.reduce((sum, value) => sum + Math.round(value * 100), 0) !== Math.round(total.amount * 100)) break;
+          const selected = new Set(lines.slice(headingStart, i + 1).flatMap(row => row.points.map(point => point.index)));
+          const first = Math.min(...selected);
+          const before = items.slice(0, first);
+          const after = items.slice(first).filter((_, offset) => !selected.has(first + offset));
+          const table = [header.join(' | '), ...rows.map(row => row.join(' | ')), line.text].join('\n');
+          return [pdfTextLines(before), table, pdfTextLines(after)].filter(Boolean).join('\n\n');
+        }
+        const row = collapsedContractPriceCells(line.text, keys);
+        if (row.length) {
+          if (prefix) row[0] = prefix + ' ' + row[0];
+          rows.push(row);
+          prefix = '';
+          continue;
+        }
+        // Wrapped product names occupy the left column only. Assign them by
+        // visual proximity to the adjacent priced row.
+        const previous = lines[i - 1];
+        const following = lines[i + 1];
+        if (!following || prefix || line.text.length > 160 ||
+            line.points.some(point => point.x < service.x - 4 || point.x > service.x + 175) ||
+            /\b(?:USD|EUR|GBP|subtotal|tax|payment terms)\b/i.test(line.text) ||
+            /\b\d{1,2}\/\d{1,2}\/\d{4}\b/.test(line.text)) break;
+        if (rows.length && previous.y - line.y <= line.y - following.y) {
+          rows.at(-1)[0] += ' ' + line.text;
+        } else {
+          prefix = line.text;
+        }
+      }
+    }
+  }
+  return null;
+}
+
 function hasReadableContractText(text) {
   // Preserve numeric tables and non-English text. Replacement glyphs do not count.
   const visible = text.replace(/\s/g, '');
   return (visible.match(/[\p{L}\p{N}]/gu) || []).length > visible.length / 3;
 }
 
-async function readContractUpload(file, onProgress = () => {}, includePdf = false) {
+async function readContractUpload(file, onProgress = () => {}, includePdf = false, useVerifiedLayout = () => false) {
   const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
   const isImage = /^image\//.test(file.type) || /\.(png|jpe?g)$/i.test(file.name);
   if (!isPdf && !isImage) {
@@ -956,11 +1047,19 @@ async function readContractUpload(file, onProgress = () => {}, includePdf = fals
     const doc = await loadingTask.promise;
     const pages = [];
     const ocrPages = [];
+    let layout = null;
+    let coverText = '';
     for (let number = 1; number <= doc.numPages; number++) {
       onProgress(`Reading page ${number} of ${doc.numPages}`, Math.floor((number - 1) / doc.numPages * 100));
       const page = await doc.getPage(number);
       try {
-        const nativeText = pdfTextLines((await page.getTextContent()).items);
+        const { items } = await page.getTextContent();
+        const linearText = pdfTextLines(items);
+        if (number === 1) coverText = linearText;
+        let orderTable = pdfOrderTableText(items);
+        if (!orderTable && useVerifiedLayout(coverText)) orderTable = pdfOrderTableText(items, 4);
+        if (orderTable) layout = 'positioned-order-table';
+        const nativeText = orderTable || linearText;
         const { fnArray, argsArray } = await page.getOperatorList();
         const hasNativeText = hasReadableContractText(nativeText);
         const hasImage = fnArray.some((op, i) => {
@@ -1021,7 +1120,7 @@ async function readContractUpload(file, onProgress = () => {}, includePdf = fals
     }
     if (!pages.length) throw new Error('No readable text found in the PDF.');
     onProgress(`${doc.numPages} pages read`, 100);
-    return { text: pages.join('\n\n'), ocrUsed: ocrPages.length > 0, pdfOpts, pageCount: doc.numPages, ocrPages };
+    return { text: pages.join('\n\n'), ocrUsed: ocrPages.length > 0, pdfOpts, pageCount: doc.numPages, ocrPages, layout };
   } finally {
     await Promise.allSettled([loadingTask?.destroy(), worker?.terminate()]);
   }
@@ -1055,8 +1154,21 @@ function classifyContractDocument(text) {
   return 'unverified';
 }
 
-async function readAdmittedContractUpload(...args) {
-  const result = await readContractUpload(...args);
+function documentProfileVendor(value) {
+  return String(value || '').normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ').slice(0, 100);
+}
+
+async function readAdmittedContractUpload(file, onProgress, includePdf) {
+  const subscriptions = typeof state === 'undefined' ? [] : state.subscriptions;
+  const result = await readContractUpload(file, onProgress, includePdf, coverText => {
+    if (!/\border form\b/i.test(coverText) || typeof extractVendorName !== 'function') return false;
+    const vendor = documentProfileVendor(extractVendorName(coverText));
+    return Boolean(vendor && subscriptions?.some(sub => {
+      const profile = sub.contract?.documentProfile;
+      return !sub.fromPreset && profile?.confirmed === true && profile.type === 'order-form' &&
+        profile.layout === 'positioned-order-table' && profile.vendor === vendor;
+    }));
+  });
   const decision = classifyContractDocument(result.text);
   if (decision !== 'contract') {
     const error = new Error(decision === 'non_contract'

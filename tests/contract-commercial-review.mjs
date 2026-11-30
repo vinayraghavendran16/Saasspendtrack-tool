@@ -29,6 +29,11 @@ assert.equal(value('extractContractValue', 'Total: USD 175,998.00'), 175998);
 assert.equal(value('extractContractValue', 'Total: USD 100.00\nTotal: USD 200.00'), null);
 assert.equal(value('extractContractValue', 'Total: EUR 175,998.00'), null);
 
+const pricingRestriction = 'Renewals are ineligible for this pricing schedule unless expressly agreed in writing.';
+assert.equal(value('assessContractIngestion', pricingRestriction).renewalPricing, pricingRestriction);
+assert.equal(value('extractRenewalType', pricingRestriction), null);
+assert.equal(value('extractNoticePeriod', pricingRestriction), null);
+
 const ramp = `SKU Year Currency Quantity Extended total
 CORE Year 1 USD 100 24000
 CORE Year 2 USD 125 30000
@@ -70,6 +75,73 @@ assert.equal(orderReview.reconciled.currency, 'USD');
 assert.equal(value('assessContractIngestion', order.replace('175,998', '175,999')).pricing.reconciled, undefined);
 assert.equal(value('assessContractIngestion', order.replace('USD 19.19', 'EUR 19.19')).pricing.reconciled, undefined);
 assert.equal(value('assessContractIngestion', order.replace('36 USD 19.19', '35 USD 19.19')).pricing.reconciled, undefined);
+
+// A PDF may emit complete columns before any text in the next column.
+runInNewContext(section(html, 'function pdfTextLines(items)', 'function hasReadableContractText'), ctx);
+const point = (str, x, y) => ({ str, transform: [1, 0, 0, 1, x, y], width: str.length * 4, height: 8, hasEOL: true });
+const columns = [
+  ['Services'], ['Order', 'Start Date*'], ['Order', 'End Date*'], ['Order Term', '(months)*'],
+  ['Monthly/', 'Unit Price**'], ['Quantity'], ['Total Price'],
+];
+const xPositions = [25, 234, 286, 336, 390, 452, 498];
+const pdfItems = [point('Order Form', 25, 720)];
+const cells = order.split('\n').slice(1, -1);
+const groups = [
+  cells[0].split(' | '),
+  ['Sales plan', '10/19/2022', '10/18/2025', '36', 'USD 19.19', '150', 'USD 103,608.00'],
+  ['Marketing plan', '10/19/2022', '10/18/2025', '36', 'USD 45.00', '19', 'USD 30,780.00'],
+  ['Marketing base', '10/19/2022', '10/18/2025', '36', 'USD 750.00', '1', 'USD 27,000.00'],
+  ['Custom roles', '10/19/2022', '10/18/2025', '36', 'USD 125.00', '1', 'USD 4,500.00'],
+  ['Community logins', '10/19/2022', '10/18/2025', '36', 'USD 0.02', '6,000', 'USD 4,500.00'],
+];
+for (const [i, x] of xPositions.entries()) {
+  columns[i].forEach((part, index, parts) => pdfItems.push(point(part, x, 658 + (parts.length - index - 1) * 8)));
+  groups.forEach((row, index) => pdfItems.push(point(row[i], x, 640 - index * 22 - (i === 0 ? 1 : 0))));
+  if (i === 0) pdfItems.push(point('Additional contacts (10,000)', x, 588));
+}
+pdfItems.push(point('Total:', 459, 503), point('USD 175,998.00', 498, 503), point(pricingRestriction, 25, 480));
+ctx.pdfItems = pdfItems;
+const rebuilt = runInNewContext('pdfOrderTableText(pdfItems)', ctx);
+assert.ok(rebuilt);
+assert.match(rebuilt, /Order Form/);
+assert.match(rebuilt, /unless expressly agreed in writing/);
+assert.doesNotMatch(rebuilt, /\nUSD 19\.19\n/);
+const rebuiltPricing = value('assessContractIngestion', rebuilt).pricing;
+assert.equal(rebuiltPricing.rows.length, 6);
+assert.equal(rebuiltPricing.rows[2].product, 'Marketing plan Additional contacts (10,000)');
+assert.equal(rebuiltPricing.reconciled.annualized, 58666);
+ctx.pdfItems = pdfItems.filter(item => item.str !== 'USD 103,608.00');
+assert.equal(runInNewContext('pdfOrderTableText(pdfItems)', ctx), null);
+
+runInNewContext(section(html, 'function documentProfileVendor', '/* ---------------------------------------------------------------- RENDER: Contracts v2 */')
+  + section(html, 'function contractDocumentProfile(', 'function bindDocumentProfiles('), ctx);
+ctx.CLAUSE_LIBRARY = [{ id: 'notice' }, { id: 'renewal' }];
+ctx.contractClauseKey = id => ({ notice: 'noticeDays', renewal: 'renewalType' })[id];
+const profile = runInNewContext("contractDocumentProfile('Vendor: Sample Vendor\\nOrder Form', 'Sample Vendor', 'positioned-order-table', { noticeDays: 60 })", ctx);
+assert.equal(profile.type, 'order-form');
+assert.equal(profile.vendor, 'sample vendor');
+assert.equal(profile.confirmed, false);
+assert.equal(profile.clauses.join(','), 'noticeDays');
+assert.equal(JSON.stringify(profile).includes('60'), false);
+assert.equal(runInNewContext("contractDocumentProfile('Amendment to Order Form', 'Sample Vendor', 'positioned-order-table', {}).type", ctx), 'amendment');
+
+ctx.extractVendorName = text => text.includes('Other Vendor') ? 'Other Vendor' : 'Sample Vendor';
+ctx.classifyContractDocument = () => 'contract';
+ctx.state.subscriptions = [{ contract: { documentProfile: profile } }];
+ctx.readContractUpload = async (_, __, ___, useVerifiedLayout) => ({
+  text: 'test', hint: useVerifiedLayout('Sample Vendor Order Form'),
+  wrongVendor: useVerifiedLayout('Other Vendor Order Form'), wrongType: useVerifiedLayout('Sample Vendor Invoice'),
+});
+assert.equal((await ctx.readAdmittedContractUpload({})).hint, false);
+profile.confirmed = true;
+const learned = await ctx.readAdmittedContractUpload({});
+assert.equal(learned.hint, true);
+assert.equal(learned.wrongVendor, false);
+assert.equal(learned.wrongType, false);
+ctx.state.subscriptions[0].fromPreset = true;
+assert.equal((await ctx.readAdmittedContractUpload({})).hint, false);
+ctx.state.subscriptions = [];
+assert.equal((await ctx.readAdmittedContractUpload({})).hint, false);
 
 const malformed = value('assessContractIngestion', 'SKU | Currency | Quantity | Line total\nCORE | EUR | 100');
 assert.equal(malformed.pricing.rows[0].amount, null);
