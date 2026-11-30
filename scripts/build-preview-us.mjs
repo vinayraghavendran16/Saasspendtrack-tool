@@ -18,6 +18,7 @@ const ROOT_ASSETS = [
 ];
 
 const V2_OWNER_ASSETS = [
+  "owner-classic.html",
   "owner-workspace.html",
   "owner-workspace.css",
   "owner-workspace.js",

@@ -1,4 +1,4 @@
-const classic = view => '/?workspace=classic#' + view;
+const classic = view => '/owner-classic.html#' + view;
 const financial = '/financial-intelligence.html';
 const renewalAnalytics = '/renewal-ai-analytics.html';
 const usd = value => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(value);

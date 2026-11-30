@@ -1,6 +1,7 @@
 const ownerPreviewOrigin = 'https://saasspendtrack-owner-v2.pages.dev';
 const pages = Object.freeze({
   workspace: '/owner-workspace.html',
+  classic: '/owner-classic.html',
   financial: '/financial-intelligence.html',
   decisions: '/renewal-ai-analytics.html',
 });
