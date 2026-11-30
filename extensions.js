@@ -355,7 +355,12 @@ function contractPricingEvidence(text, workspaceCurrency) {
     /\b(?:fee|fees|price|pricing|total|amount)\b|[$€£₹]/i.test(text);
   const needsReview = pricingTable || rows.length > 0 || hasRamp || currencies.size > 1 ||
     [...currencies].some(code => code !== workspaceCurrency);
-  return needsReview ? { rows, currencies: [...currencies], additionalRows } : null;
+  if (!needsReview) return null;
+  const totals = lines.flatMap(line => {
+    const match = line.match(/^\s*(?:grand total|order total|total order amount|total contract value)(?:\s*[:=]\s*|\s+)(\S.*?)\s*$/i);
+    return match && /\d/.test(match[1]) ? [line.trim().slice(0, 360)] : [];
+  });
+  return { rows, currencies: [...currencies], additionalRows, ...(totals.length ? { totals: [...new Set(totals)].slice(0, 12) } : {}) };
 }
 
 function assessContractIngestion(text, workspaceCurrency = state.settings?.currency || 'USD') {
@@ -371,12 +376,14 @@ function contractIngestionReviewHtml(review, canConfirm = false) {
   const notice = review.notice;
   const currencies = Array.isArray(pricing?.currencies) ? pricing.currencies.filter(code => typeof code === 'string') : [];
   const rows = Array.isArray(pricing?.rows) ? pricing.rows.filter(row => row && typeof row === 'object') : [];
+  const totals = Array.isArray(pricing?.totals) ? pricing.totals.filter(line => typeof line === 'string') : [];
   const candidates = reviewedNoticeCandidates(notice);
   const confirmedDays = candidates.some(candidate => candidate.days === notice.confirmedDays) ? notice.confirmedDays : null;
   return `<section class="panel" style="margin-top:16px">
     <h3>Extraction review</h3>
     ${pricing ? `<h4>Pricing evidence</h4>
       <p>Compare these values with the original. Pricing evidence is excluded from spend calculations.${currencies.length ? ' Detected currencies: ' + escapeHtml(currencies.join(', ')) + '.' : ''}</p>
+      ${totals.length ? `<ul aria-label="Order totals in the source">${totals.map(line => `<li>${escapeHtml(line)}</li>`).join('')}</ul>` : ''}
       ${rows.length ? `<div class="table-wrap"><table class="sub-table"><thead><tr>
         <th>SKU / Product</th><th>Period</th><th>Currency</th><th>Quantity</th><th>Unit price</th><th>Line amount</th><th>Source text</th>
       </tr></thead><tbody>${rows.map(row => `<tr>${[

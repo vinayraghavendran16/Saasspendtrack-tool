@@ -3449,7 +3449,7 @@ body:has(.ob-checklist) .ob-help { bottom: calc(20px + 68px); }
       <label>Vendor / company<input type="text" id="f-vendor" list="vendor-list" placeholder="Figma" /><span class="dim" style="font-size:11px">Leave blank to use the name above. Set it to group several contracts under one vendor.</span></label>
       <datalist id="vendor-list"></datalist>
       <div class="row">
-        <label>Cost (USD)<span class="req" aria-hidden="true">*</span><input type="number" id="f-cost" min="0" step="0.01" required placeholder="12.00" /></label>
+        <label>Cost (USD)<span class="req" aria-hidden="true">*</span><input type="number" id="f-cost" min="0" step="0.01" required placeholder="12.00" aria-describedby="f-cost-review" /><small id="f-cost-review" hidden>Pricing pending review. Check the order total and billing period in Contract terms before entering a cost.</small></label>
         <label>Billing cycle
           <select id="f-cycle">
             <option value="monthly">Monthly</option>
@@ -5395,9 +5395,9 @@ function renderSubscriptions() {
       </div></td>
       <td>${s.team ? `<span class="team-chip">${escapeHtml(s.team)}</span>` : '<span style="color:var(--text-dim)">-</span>'}</td>
       <td>${escapeHtml(s.category || '-')}</td>
-      <td class="num">${formatMoney(s.cost)}</td>
+      <td class="num">${subscriptionPricingPending(s) ? 'Pricing pending review' : formatMoney(s.cost)}</td>
       <td style="text-transform:capitalize">${s.cycle}</td>
-      <td class="num">${formatMoney(monthlyCost(s))}</td>
+      <td class="num">${subscriptionPricingPending(s) ? '—' : formatMoney(monthlyCost(s))}</td>
       <td>${next ? formatDate(next) : '-'}${projected ? ' <span class="badge" style="font-size:10px" title="Original date passed; projected forward one cycle">projected</span>' : ''}${renderCancelBy(s)}</td>
       <td>${s.active !== false ? '<span class="badge ok">Active</span>' : '<span class="badge">Paused</span>'}${renderContractBadges(s)}</td>
       <td class="actions-cell">
@@ -5880,6 +5880,12 @@ function govOf(sub) {
   return g;
 }
 function approvalMeta(key) { return APPROVAL_OPTS.find(o => o[0] === key) || APPROVAL_OPTS[0]; }
+function subscriptionPricingPending(sub) {
+  if (!sub || Number(sub.cost) !== 0 || sub.pricingPending === false) return false;
+  return sub.pricingPending === true || Boolean(sub.contract?.ingestionReview?.pricing ||
+    (sub.contract && /^Draft from (?:contract ingest|AI contract extraction)\b/i.test(sub.notes || '')));
+}
+
 function openModal(id, opts) {
   const modal = document.getElementById('modal');
   const sub = id ? state.subscriptions.find(s => s.id === id) : null;
@@ -5892,7 +5898,11 @@ function openModal(id, opts) {
   document.getElementById('modal-title').textContent = sub ? 'Edit subscription' : 'Add subscription';
   document.getElementById('f-id').value = sub?.id || '';
   document.getElementById('f-name').value = sub?.name || '';
-  document.getElementById('f-cost').value = sub?.cost ?? '';
+  const pricingPending = subscriptionPricingPending(sub);
+  const costField = document.getElementById('f-cost');
+  costField.value = pricingPending ? '' : (sub?.cost ?? '');
+  costField.required = !pricingPending;
+  document.getElementById('f-cost-review').hidden = !pricingPending;
   document.getElementById('f-cycle').value = sub?.cycle || 'monthly';
   document.getElementById('f-category').value = sub?.category || '';
   document.getElementById('f-renewal').value = sub?.renewal || '';
@@ -6021,7 +6031,8 @@ function handleSubmit(e) {
     ...existing,
     id,
     name: document.getElementById('f-name').value.trim(),
-    cost: parseFloat(document.getElementById('f-cost').value) || 0,
+    cost: parseFloat(val('f-cost')) || 0,
+    ...(subscriptionPricingPending(existing) ? { pricingPending: !val('f-cost') } : {}),
     cycle: document.getElementById('f-cycle').value,
     category: document.getElementById('f-category').value.trim(),
     renewal: document.getElementById('f-renewal').value || null,
@@ -7895,7 +7906,12 @@ function contractPricingEvidence(text, workspaceCurrency) {
     /\b(?:fee|fees|price|pricing|total|amount)\b|[$€£₹]/i.test(text);
   const needsReview = pricingTable || rows.length > 0 || hasRamp || currencies.size > 1 ||
     [...currencies].some(code => code !== workspaceCurrency);
-  return needsReview ? { rows, currencies: [...currencies], additionalRows } : null;
+  if (!needsReview) return null;
+  const totals = lines.flatMap(line => {
+    const match = line.match(/^\s*(?:grand total|order total|total order amount|total contract value)(?:\s*[:=]\s*|\s+)(\S.*?)\s*$/i);
+    return match && /\d/.test(match[1]) ? [line.trim().slice(0, 360)] : [];
+  });
+  return { rows, currencies: [...currencies], additionalRows, ...(totals.length ? { totals: [...new Set(totals)].slice(0, 12) } : {}) };
 }
 
 function assessContractIngestion(text, workspaceCurrency = state.settings?.currency || 'USD') {
@@ -7911,12 +7927,14 @@ function contractIngestionReviewHtml(review, canConfirm = false) {
   const notice = review.notice;
   const currencies = Array.isArray(pricing?.currencies) ? pricing.currencies.filter(code => typeof code === 'string') : [];
   const rows = Array.isArray(pricing?.rows) ? pricing.rows.filter(row => row && typeof row === 'object') : [];
+  const totals = Array.isArray(pricing?.totals) ? pricing.totals.filter(line => typeof line === 'string') : [];
   const candidates = reviewedNoticeCandidates(notice);
   const confirmedDays = candidates.some(candidate => candidate.days === notice.confirmedDays) ? notice.confirmedDays : null;
   return `<section class="panel" style="margin-top:16px">
     <h3>Extraction review</h3>
     ${pricing ? `<h4>Pricing evidence</h4>
       <p>Compare these values with the original. Pricing evidence is excluded from spend calculations.${currencies.length ? ' Detected currencies: ' + escapeHtml(currencies.join(', ')) + '.' : ''}</p>
+      ${totals.length ? `<ul aria-label="Order totals in the source">${totals.map(line => `<li>${escapeHtml(line)}</li>`).join('')}</ul>` : ''}
       ${rows.length ? `<div class="table-wrap"><table class="sub-table"><thead><tr>
         <th>SKU / Product</th><th>Period</th><th>Currency</th><th>Quantity</th><th>Unit price</th><th>Line amount</th><th>Source text</th>
       </tr></thead><tbody>${rows.map(row => `<tr>${[
@@ -8826,7 +8844,7 @@ function openContractDetail(id) {
   modal.innerHTML = `
     <button type="button" class="icon-btn modal-back" onclick="document.getElementById('contract-detail-modal').hidden = true">&larr; Back</button>
     <h2>${escapeHtml(sub.name)} · Contract review</h2>
-    <p class="contract-summary" style="margin-bottom:14px">${escapeHtml(sub.category || '')} · ${escapeHtml(sub.team || '')} · ${c.ingestionReview?.pricing && !sub.cost ? 'Pricing pending review' : `${formatMoney(sub.cost)} ${sub.cycle}`} · renewal ${sub.renewal || '-'}${(sub.startDate && sub.endDate) ? ` · term ${sub.startDate} → ${sub.endDate}` : ''}${sub.totalValue ? ` · TCV ${formatMoney(sub.totalValue)}` : ''}${sub.plan ? ` · ${escapeHtml(sub.plan)} plan` : ''}${sub.pricingModel ? ` · ${({ flat: 'flat', seat: 'per seat', usage: 'usage-based', tiered: 'tiered' })[sub.pricingModel] || ''}` : ''}</p>
+    <p class="contract-summary" style="margin-bottom:14px">${escapeHtml(sub.category || '')} · ${escapeHtml(sub.team || '')} · ${subscriptionPricingPending(sub) ? 'Pricing pending review' : `${formatMoney(sub.cost)} ${sub.cycle}`} · renewal ${sub.renewal || '-'}${(sub.startDate && sub.endDate) ? ` · term ${sub.startDate} → ${sub.endDate}` : ''}${sub.totalValue ? ` · TCV ${formatMoney(sub.totalValue)}` : ''}${sub.plan ? ` · ${escapeHtml(sub.plan)} plan` : ''}${sub.pricingModel ? ` · ${({ flat: 'flat', seat: 'per seat', usage: 'usage-based', tiered: 'tiered' })[sub.pricingModel] || ''}` : ''}</p>
     ${contractEvidenceNote(sub)}
     <p><button class="btn btn-ghost btn-sm" type="button" data-score-methodology>Score methodology</button></p>
     <div class="stat-grid" style="grid-template-columns:repeat(4,1fr);margin-bottom:16px">
