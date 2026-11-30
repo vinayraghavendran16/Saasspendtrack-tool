@@ -24,6 +24,11 @@ const value = (name, text) => {
   return runInNewContext(`${name}(text)`, ctx);
 };
 
+runInNewContext(section(html, 'function extractContractValue(text)', '/* Pull the practical deal facts'), ctx);
+assert.equal(value('extractContractValue', 'Total: USD 175,998.00'), 175998);
+assert.equal(value('extractContractValue', 'Total: USD 100.00\nTotal: USD 200.00'), null);
+assert.equal(value('extractContractValue', 'Total: EUR 175,998.00'), null);
+
 const ramp = `SKU Year Currency Quantity Extended total
 CORE Year 1 USD 100 24000
 CORE Year 2 USD 125 30000
@@ -43,6 +48,28 @@ assert.equal(image.pricing.rows[0].amount, 10200.5);
 assert.equal(image.pricing.rows[0].currency, 'EUR');
 assert.equal(value('assessContractIngestion', 'Total: USD 24,000'), null);
 assert.equal(value('assessContractIngestion', 'Total: GBP 24,000').pricing.currencies[0], 'GBP');
+
+const order = `Services | Order Start Date* | Order End Date* | Order Term (months)* | Monthly/Unit Price** | Quantity | Total Price
+Core plan | 10/19/2022 | 10/18/2025 | 36 | USD 1.83 | 85 | USD 5,610.00
+Sales plan 10/19/2022 10/18/2025 36 USD 19.19 150 USD 103,608.00
+Marketing plan
+Additional contacts 10/19/2022 10/18/2025 36 USD 45.00 19 USD 30,780.00
+Marketing base 10/19/2022 10/18/2025 36 USD 750.00 1 USD 27,000.00
+Custom roles 10/19/2022 10/18/2025 36 USD 125.00 1 USD 4,500.00
+Community logins 10/19/2022 10/18/2025 36 USD 0.02 6,000 USD 4,500.00
+Total: USD 175,998.00`;
+const orderReview = value('assessContractIngestion', order).pricing;
+assert.equal(orderReview.rows.length, 6);
+assert.equal(orderReview.rows[2].product, 'Marketing plan Additional contacts');
+assert.equal(orderReview.rows[5].quantity, 6000);
+assert.equal(orderReview.rows[5].unitPrice, 0.02);
+assert.equal(orderReview.reconciled.total, 175998);
+assert.equal(orderReview.reconciled.annualized, 58666);
+assert.equal(orderReview.reconciled.termMonths, 36);
+assert.equal(orderReview.reconciled.currency, 'USD');
+assert.equal(value('assessContractIngestion', order.replace('175,998', '175,999')).pricing.reconciled, undefined);
+assert.equal(value('assessContractIngestion', order.replace('USD 19.19', 'EUR 19.19')).pricing.reconciled, undefined);
+assert.equal(value('assessContractIngestion', order.replace('36 USD 19.19', '35 USD 19.19')).pricing.reconciled, undefined);
 
 const malformed = value('assessContractIngestion', 'SKU | Currency | Quantity | Line total\nCORE | EUR | 100');
 assert.equal(malformed.pricing.rows[0].amount, null);
