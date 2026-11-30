@@ -7,7 +7,7 @@ const issuer = 'https://preview-team.cloudflareaccess.com';
 const audience = '1'.repeat(64);
 const owner = 'owner@example.invalid';
 const other = 'other@example.invalid';
-const pages = ['/owner-workspace.html', '/owner-workspace', '/financial-intelligence.html', '/financial-intelligence',
+const pages = ['/owner-classic.html', '/owner-classic', '/owner-workspace.html', '/owner-workspace', '/financial-intelligence.html', '/financial-intelligence',
   '/renewal-ai-analytics.html', '/renewal-ai-analytics'];
 const apis = ['/api/financial/capabilities', '/api/renewals/ai-analytics-capabilities'];
 const expires = Math.floor(Date.now() / 1000) + 600;

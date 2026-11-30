@@ -2,7 +2,7 @@ import { requirePlatformOwner } from './_shared/platform-owner.js';
 import { establishOwnerPreviewSession } from './_shared/owner-preview-access.js';
 import { isOwnerPreview, ownerPreviewSection } from './_shared/owner-preview.js';
 
-const V2_PATH = /^\/(?:owner-workspace(?:\.(?:html|css|js))?|financial-[a-z-]+(?:\.(?:html|css|js))?|renewal-ai-[a-z-]+(?:\.(?:html|css|js))?|api\/(?:financial|decisions|technology-graph)(?:\/.*)?|api\/renewals\/ai-[a-z0-9-]+)\/?$/;
+const V2_PATH = /^\/(?:owner-classic(?:\.html)?|owner-workspace(?:\.(?:html|css|js))?|financial-[a-z-]+(?:\.(?:html|css|js))?|renewal-ai-[a-z-]+(?:\.(?:html|css|js))?|api\/(?:financial|decisions|technology-graph)(?:\/.*)?|api\/renewals\/ai-[a-z0-9-]+)\/?$/;
 
 // Enforce same-origin browser mutations across the API surface.
 const SERVER_TO_SERVER = new Set([
