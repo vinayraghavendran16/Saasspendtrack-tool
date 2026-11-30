@@ -17,7 +17,7 @@ function denied(stage, reason) {
   return null;
 }
 
-async function verifyOwnerAccess(request, env) {
+async function verifyOwnerAccess(request, env, step) {
   const issuer = env.V2_ACCESS_TEAM_DOMAIN;
   const audience = env.V2_ACCESS_AUD;
   const token = request.headers.get('Cf-Access-Jwt-Assertion');
@@ -30,21 +30,27 @@ async function verifyOwnerAccess(request, env) {
   }
 
   const [header, payload, signature] = token.split('.');
+  step('header_decode');
   const { alg, kid, crit } = claims(header);
   if (crit !== undefined || alg !== 'RS256' || typeof kid !== 'string' || !kid) return denied('jwt_validation', 'header');
 
+  step('key_fetch');
   const response = await fetch(issuer + '/cdn-cgi/access/certs', {
     redirect: 'error', signal: AbortSignal.timeout(5000),
   });
   if (!response.ok) return denied('jwt_validation', 'key_endpoint');
+  step('key_decode');
   const { keys } = await response.json();
   const jwk = keys.find(key => key.kid === kid && key.kty === 'RSA' &&
     key.alg === 'RS256' && key.use === 'sig');
   if (!jwk) return denied('jwt_validation', 'key_selection');
+  step('key_import');
   const key = await crypto.subtle.importKey('jwk', jwk, rsa, false, ['verify']);
+  step('signature_verify');
   if (!await crypto.subtle.verify(rsa, key, decode(signature),
     new TextEncoder().encode(header + '.' + payload))) return denied('jwt_validation', 'signature');
 
+  step('claims_decode');
   const identity = claims(payload);
   const now = Math.floor(Date.now() / 1000);
   if (identity.iss !== issuer) return denied('jwt_validation', 'issuer');
@@ -59,10 +65,11 @@ async function verifyOwnerAccess(request, env) {
 
 export async function establishOwnerPreviewSession(request, env) {
   let identity;
+  let stage = 'input';
   try {
-    identity = await verifyOwnerAccess(request, env);
+    identity = await verifyOwnerAccess(request, env, value => { stage = value; });
   } catch {
-    return denied('jwt_validation', 'exception');
+    return denied('jwt_validation', stage + '_exception');
   }
   if (!identity) return null;
 
