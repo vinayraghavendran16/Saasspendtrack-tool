@@ -35,12 +35,19 @@ async function verifyOwnerAccess(request, env, step) {
   if (crit !== undefined || alg !== 'RS256' || typeof kid !== 'string' || !kid) return denied('jwt_validation', 'header');
 
   step('key_fetch');
-  const response = await fetch(issuer + '/cdn-cgi/access/certs', {
-    redirect: 'error', signal: AbortSignal.timeout(5000),
-  });
-  if (!response.ok) return denied('jwt_validation', 'key_endpoint');
-  step('key_decode');
-  const { keys } = await response.json();
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
+  let keys;
+  try {
+    const response = await fetch(issuer + '/cdn-cgi/access/certs', {
+      redirect: 'manual', signal: controller.signal,
+    });
+    if (!response.ok) return denied('jwt_validation', 'key_endpoint');
+    step('key_decode');
+    ({ keys } = await response.json());
+  } finally {
+    clearTimeout(timeout);
+  }
   const jwk = keys.find(key => key.kid === kid && key.kty === 'RSA' &&
     key.alg === 'RS256' && key.use === 'sig');
   if (!jwk) return denied('jwt_validation', 'key_selection');

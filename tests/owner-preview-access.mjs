@@ -52,13 +52,14 @@ const env = {
     },
   },
 };
-let keyServiceDown = false;
+let keyStatus = 200;
 let keyCalls = 0;
 globalThis.fetch = async (url, options) => {
   keyCalls++;
   assert.equal(url, issuer + '/cdn-cgi/access/certs');
-  assert.equal(options.redirect, 'error');
-  return keyServiceDown ? new Response(null, { status: 503 }) : Response.json({ keys: [jwk] });
+  assert.equal(options.redirect, 'manual');
+  assert.ok(options.signal instanceof AbortSignal);
+  return keyStatus === 200 ? Response.json({ keys: [jwk] }) : new Response(null, { status: keyStatus });
 };
 
 function call(path, { jwt: token, cookie, base = origin, config = env, method = 'GET' } = {}) {
@@ -107,9 +108,11 @@ for (const path of pages) {
     assert.equal((await call(path, { jwt: valid, config: { ...env, [flag]: undefined } })).status, 403);
   }
 }
-keyServiceDown = true;
-assert.equal((await call(pages[0], { jwt: valid })).status, 403);
-keyServiceDown = false;
+for (const status of [302, 503]) {
+  keyStatus = status;
+  assert.equal((await call(pages[0], { jwt: valid })).status, 403);
+}
+keyStatus = 200;
 assert.equal(sessions.size, sessionCount);
 
 const otherToken = 'b'.repeat(64);
