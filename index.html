@@ -9795,88 +9795,6 @@ function arrayBufferToBase64(buf) {
   return btoa(binary);
 }
 
-function renderAiContractReview(data, browserText) {
-  const clauses = aiDataToClauses(data);
-  const rows = CLAUSE_LIBRARY.map(clause => [clause.label, clauses[contractClauseKey(clause.id)]]);
-  rows.unshift(
-    ['Vendor', data.vendor_name], ['Currency', data.currency], ['Order total', data.total_contract_value],
-    ['Average annual cost', data.annual_value], ['Billing frequency', data.billing_frequency],
-    ['Term start', data.term_start_date], ['Term end', data.term_end_date],
-    ['Renewal terms', data.renewal_terms]);
-  const candidates = extractNoticeCandidates(browserText);
-  const noticeConflict = candidates.length > 1;
-  const evidence = assessContractIngestion(browserText)?.pricing;
-  const items = Array.isArray(data.line_items) ? data.line_items : [];
-  const summary = rows.filter(([, value]) => value != null && value !== '')
-    .map(([label, value]) => `<li><strong>${escapeHtml(label)}</strong> ${escapeHtml(String(value))}</li>`).join('');
-  return `<h4>AI suggestions</h4><p class="page-sub">Check these suggestions against the signed document before entering any values. Suggestions are not saved to your contract.</p>
-    ${noticeConflict ? '<p>Conflicting notice periods were detected. Confirm the applicable clause in Contract review.</p>' : ''}
-    ${evidence ? '<p>Compare AI pricing with the source pricing evidence before recording spend.</p>' : ''}
-    <ul>${summary}</ul>
-    ${items.length ? `<div class="table-wrap"><table class="sub-table">
-      <thead><tr><th>Service</th><th>Quantity</th><th>Unit price</th><th>Line total</th></tr></thead>
-      <tbody>${items.map(item => `<tr>${[item.service, item.quantity, item.unit_price, item.total]
-        .map(value => `<td>${escapeHtml(String(value ?? ''))}</td>`).join('')}</tr>`).join('')}</tbody>
-    </table></div>` : ''}`;
-}
-
-function offerContractAiReview(host, file, browserText) {
-  if (!host) return;
-  const workspace = state;
-  const review = document.createElement('details');
-  review.className = 'panel';
-  const isPdf = file.size <= 12 * 1024 * 1024 && (file.type === 'application/pdf' || /\.pdf$/i.test(file.name));
-  review.innerHTML = `<summary>Retry with AI</summary>
-    <p class="page-sub">${escapeHtml(file.name)} · ${isPdf ? 'The original PDF' : 'Up to the first 120,000 characters of extracted text'} will be sent to Anthropic through SaaS Spend Track for this review. Workspace AI permission is required.</p>
-    <button type="button">Send for AI review</button>
-    <p role="status" aria-live="polite"></p><div data-ai-suggestions></div>`;
-  const button = review.querySelector('button');
-  const status = review.querySelector('[role="status"]');
-  const output = review.querySelector('[data-ai-suggestions]');
-  button.addEventListener('click', async () => {
-    button.disabled = true;
-    output.replaceChildren();
-    status.textContent = 'Checking workspace AI permission…';
-    let timer;
-    try {
-      const policy = await fetch('/api/ai/consent', { cache: 'no-store', credentials: 'same-origin' });
-      if (!policy.ok) throw new Error('Could not verify workspace AI permission. Sign in and try again.');
-      const consent = await policy.json();
-      if (!consent.enabled || consent.locked) {
-        throw new Error('Workspace AI processing is unavailable. Check Workspace AI privacy in Integrations.');
-      }
-      const payload = isPdf
-        ? { pdf_base64: arrayBufferToBase64(await file.arrayBuffer()), media_type: 'application/pdf' }
-        : { text: browserText.slice(0, 120000) };
-      if (state !== workspace || !review.isConnected || !review.open) return;
-      status.textContent = 'Reviewing this document with AI…';
-      const controller = new AbortController();
-      timer = setTimeout(() => controller.abort(), 60000);
-      const response = await fetch('/api/extract', {
-        method: 'POST', credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload), signal: controller.signal,
-      });
-      const result = await response.json();
-      if (result.error === 'ai_consent_required') {
-        throw new Error('Workspace AI permission changed. Check Workspace AI privacy in Integrations.');
-      }
-      if (!response.ok || !result.ok || !result.data) {
-        throw new Error('AI review is unavailable. You can retry or continue with the browser extraction.');
-      }
-      if (state !== workspace || !review.isConnected) return;
-      output.innerHTML = renderAiContractReview(result.data, browserText);
-      status.textContent = 'AI review ready.';
-    } catch (error) {
-      status.textContent = error.name === 'AbortError' ? 'AI review timed out. Try again.' : error.message;
-    } finally {
-      clearTimeout(timer);
-      button.disabled = false;
-    }
-  });
-  host.append(review);
-}
-
 function ingestContractFromBrowser(text, fileName, ocrUsed, options) {
   if (isGarbledText(text) && !assessContractIngestion(text)?.pricing) {
     const fixed = degarbleText(text);
@@ -9921,7 +9839,6 @@ async function processSubscriptionContractUpload(f, targetSubId) {
       const er = document.getElementById('extract-results');
       if (er) er.innerHTML = `<p class="empty" style="padding:20px 0;font-size:13px">${escapeHtml(msg)}</p>`;
     }
-    offerContractAiReview(document.getElementById('extract-results'), f, text);
   } catch (err) {
     const er = document.getElementById('extract-results');
     if (err.code === 'contract_admission') toast(err.message, 'error');
@@ -9966,7 +9883,6 @@ async function bulkContractUpload(files) {
         }
         bar.append(`${pageCount ? ` · ${pageCount} pages read` : ''}${ocrUsed ? ' · OCR' : ''}${duplicate === 'name' ? ' · updated existing' : duplicate === 'recovered' ? ' · refreshed evidence' : ''}`);
       }
-      offerContractAiReview(bar, file, text);
     } catch (e) {
       if (e.code === 'contract_admission') skipped++;
       bar.textContent = `✗ ${file.name} - ${e.message || e}`;
