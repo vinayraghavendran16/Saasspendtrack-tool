@@ -7,7 +7,7 @@ const issuer = 'https://preview-team.cloudflareaccess.com';
 const audience = '1'.repeat(64);
 const owner = 'owner@example.invalid';
 const other = 'other@example.invalid';
-const pages = ['/financial-intelligence.html', '/financial-intelligence',
+const pages = ['/owner-workspace.html', '/owner-workspace', '/financial-intelligence.html', '/financial-intelligence',
   '/renewal-ai-analytics.html', '/renewal-ai-analytics'];
 const apis = ['/api/financial/capabilities', '/api/renewals/ai-analytics-capabilities'];
 const expires = Math.floor(Date.now() / 1000) + 600;
@@ -119,7 +119,7 @@ const otherToken = 'b'.repeat(64);
 sessions.set(await sessionStorageId(otherToken), { email: other, expiresAt: expires * 1000 });
 const otherCookie = 'sst_session=' + otherToken;
 const before = keyCalls;
-for (const path of [...apis, '/financial-intelligence.js']) {
+for (const path of [...apis, '/financial-intelligence.js', '/owner-workspace.js', '/owner-workspace.css']) {
   assert.equal((await call(path, { jwt: valid })).status, 401);
   assert.equal((await call(path, { cookie: otherCookie, jwt: valid })).status, 403);
   assert.equal((await call(path, { cookie: ownerCookie })).status, 200);
@@ -131,11 +131,16 @@ for (const path of pages) {
 assert.equal((await call(apis[0], { cookie: ownerCookie, method: 'POST' })).status, 403);
 for (const base of ['https://app.saasspendtrack.com', 'https://saasspendtrack-preview-us.pages.dev',
   'https://hash.saasspendtrack-owner-v2.pages.dev']) {
-  for (const path of [...apis, ...pages]) assert.equal((await call(path, { jwt: valid, base })).status, 404);
+  for (const path of [...apis, ...pages, '/owner-workspace.js', '/owner-workspace.css']) assert.equal((await call(path, { jwt: valid, base })).status, 404);
   assert.equal((await call('/api/auth/request', { base })).status, 200);
 }
 assert.equal((await call(pages[0], { jwt: valid, config: { ...env, V2_OWNER_PREVIEW_ENABLED: 'false' } })).status, 404);
 assert.equal((await call('/?v2=https://example.invalid', { jwt: valid })).headers.get('Set-Cookie'), null);
+const landing = await call('/');
+assert.equal(landing.status, 302);
+assert.equal(landing.headers.get('Location'), '/owner-workspace.html');
+assert.equal((await call('/?workspace=classic')).status, 200);
+assert.equal((await call('/', { base: 'https://app.saasspendtrack.com' })).status, 200);
 assert.equal(keyCalls, before);
 
 sessions.get(await sessionStorageId(ownerCookie.split('=')[1])).expiresAt = Date.now() - 1;
